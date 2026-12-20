@@ -980,10 +980,10 @@ class TestDeterministicConstants(unittest.TestCase):
     def test_nan_and_infinity_do_not_break_sorting(self):
         from pycrefine import _const_repr
         out = _const_repr(frozenset({float("nan"), float("inf"), float("-inf"), 0.0, 1}))
-        self.assertEqual(out, "frozenset({-inf, 0.0, 1, inf, nan})")
+        self.assertEqual(out, "frozenset({float('-inf'), 0.0, 1, float('inf'), float('nan')})")
         # an int too large for a float must not trip the NaN check
         self.assertEqual(
-            _const_repr(frozenset({float("inf"), 10 ** 400, 1})), f"frozenset({{1, {10 ** 400}, inf}})")
+            _const_repr(frozenset({float("inf"), 10 ** 400, 1})), f"frozenset({{1, {10 ** 400}, float('inf')}})")
 
     def test_equal_numbers_that_render_differently_have_one_order(self):
         # (1, nan) and (1.0, nan) can both be members of one set, compare equal by
@@ -993,7 +993,7 @@ class TestDeterministicConstants(unittest.TestCase):
         pair = [(1, nan_a), (1.0, nan_b)]
         self.assertNotEqual(_const_sort_key(pair[0]), _const_sort_key(pair[1]))
         self.assertEqual(sorted(pair, key=_const_sort_key), sorted(reversed(pair), key=_const_sort_key))
-        self.assertEqual(_const_repr(frozenset(pair)), "frozenset({(1, nan), (1.0, nan)})")
+        self.assertEqual(_const_repr(frozenset(pair)), "frozenset({(1, float('nan')), (1.0, float('nan'))})")
 
     def test_sets_nested_in_tuples_and_sets(self):
         from pycrefine import _const_repr
@@ -1003,10 +1003,10 @@ class TestDeterministicConstants(unittest.TestCase):
         self.assertEqual(
             _const_repr(outer), "frozenset({frozenset({'a'}), frozenset({'a', 'b'}), frozenset({'c', 'd'})})")
 
-    def test_everything_but_sets_is_spelled_exactly_like_repr(self):
+    def test_finite_constants_are_spelled_exactly_like_repr(self):
         from pycrefine import _const_repr
         values = [
-            None, True, False, 0, -7, 2 ** 70, 1.5, float("inf"), 3j, "a'b\"c", "line\nbreak", b"\x00\xff", "",
+            None, True, False, 0, -7, 2 ** 70, 1.5, 3j, "a'b\"c", "line\nbreak", b"\x00\xff", "",
             (), (1,), (1, 2), ((), (1,)), ("a", ("b", (None, True))), Ellipsis, slice(1, 2),
         ]
         for value in values:
