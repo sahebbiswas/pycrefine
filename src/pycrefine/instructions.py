@@ -83,11 +83,12 @@ def _const_repr(value: Any) -> str:
     if isinstance(value, tuple):
         items = ", ".join(_const_repr(v) for v in value)
         return f"({items},)" if len(value) == 1 else f"({items})"
-    if isinstance(value, float):
+    if isinstance(value, float) and not math.isfinite(value):
         if math.isnan(value):
-            return "float('nan')"
-        if math.isinf(value):
-            return "float('inf')" if value > 0 else "float('-inf')"
+            spelling = "-nan" if math.copysign(1.0, value) < 0 else "nan"
+        else:
+            spelling = "inf" if value > 0 else "-inf"
+        return f"float('{spelling}')"
     if isinstance(value, complex) and not (
             math.isfinite(value.real) and math.isfinite(value.imag)):
         return f"complex({_const_repr(value.real)}, {_const_repr(value.imag)})"
