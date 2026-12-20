@@ -1476,11 +1476,11 @@ class DecompilerGeneric(DecompilerBase):
             A string containing the value rendered in a form suitable for emitted Python source.
         """
         if isinstance(val, slice):
-            start = '' if val.start is None else repr(val.start)
-            stop = '' if val.stop is None else repr(val.stop)
+            start = '' if val.start is None else _const_repr(val.start)
+            stop = '' if val.stop is None else _const_repr(val.stop)
             if val.step is None:
                 return f'{start}:{stop}'
-            step = '' if val.step is None else repr(val.step)
+            step = '' if val.step is None else _const_repr(val.step)
             return f'{start}:{stop}:{step}'
         if self.beautification_level in ('core', 'aggressive') and isinstance(val, (str, bytes)):
             val_len = len(val)
@@ -9889,13 +9889,24 @@ class DecompilerGeneric(DecompilerBase):
             self.stack.append(self._unknown("the keys of a dict display are not known", text="{?}"))
             return
 
-        # keys_val is e.g. "('a', 'b')" or "(0, 1)"
+        # keys_val is e.g. "('a', 'b')" or "(0, 1)". A key that is not a literal
+        # (float('inf'), frozenset({...})) makes the tuple unparseable by
+        # literal_eval; then split the rendered tuple with ast and keep each
+        # element's rendered text as the key.
+        import ast
+        key_strs = None
         try:
-            import ast
-            keys = ast.literal_eval(keys_val)
+            key_strs = [_const_repr(k) for k in ast.literal_eval(keys_val)]
         except (ValueError, SyntaxError):
+            try:
+                node = ast.parse(keys_val, mode="eval").body
+            except SyntaxError:
+                node = None
+            if isinstance(node, ast.Tuple):
+                key_strs = [ast.unparse(elt) for elt in node.elts]
+        if key_strs is None:
             self._report(AMBIGUOUS_EXPRESSION, f"dict keys {keys_val!r} are not a tuple literal", instr)
-            keys = [k.strip("'\"") for k in str(keys_val).strip("() ").split(",") if k.strip()]
+            key_strs = [repr(k.strip("'\"")) for k in str(keys_val).strip("() ").split(",") if k.strip()]
             
         values = []
         for _ in range(count):
@@ -9903,9 +9914,8 @@ class DecompilerGeneric(DecompilerBase):
                 values.insert(0, self.stack.pop())
                 
         items = []
-        for i, k in enumerate(keys):
+        for i, k_repr in enumerate(key_strs):
             v = values[i] if i < len(values) else "None"
-            k_repr = repr(k)
             items.append(f"{k_repr}: {v}")
         self.stack.append(f"{{{', '.join(items)}}}")
 
