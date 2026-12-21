@@ -135,6 +135,34 @@ class TestTryElse(unittest.TestCase):
                        "    log.append(('end', i))\n    return 'done'\n")
                 self.assert_same_log(src, (0,), expect_else=exit_ != "break")
 
+    def test_else_break_past_loop_else(self):
+        """A break in the else clause jumps past the loop's own else clause.
+
+        The FOR_ITER target is the loop-else clause, not the break destination,
+        so the break was lost and the loop-else ran anyway.
+        """
+        src = ("def f(xs, stop, log):\n    for x in xs:\n        try:\n            int(x)\n"
+               "        except ValueError:\n            log.append('caught')\n"
+               "        else:\n            if stop:\n                break\n"
+               "            log.append('else')\n"
+               "        log.append('after')\n    else:\n        log.append('exhausted')\n"
+               "    log.append('done')\n    return log\n")
+        self.assert_same_log(src, ([1], True), ([1], False), (['a'], True),
+                             ([], True), (['a', 1], True))
+
+    @unittest.skipIf(sys.version_info >= (3, 14),
+                     "3.14 does not set this else clause aside at all (pre-existing, also on main)")
+    def test_else_break_out_of_inner_while(self):
+        """A break out of an inner while at the tail of a for body is threaded
+        to the for head; it must not be rebuilt as a continue of the while."""
+        src = ("def f(xs, stop, log):\n    for x in xs:\n        n = 0\n"
+               "        while n < 2:\n            n += 1\n            try:\n"
+               "                log.append(n)\n                int(x)\n"
+               "            except ValueError:\n                log.append('caught')\n"
+               "            else:\n                if stop:\n                    break\n"
+               "                log.append('else')\n    return log\n")
+        self.assert_same_log(src, ([1], True), ([1], False), (['a'], True))
+
     def test_else_under_enclosing_if(self):
         """The enclosing `if` jump landing past the clause hid the else the same way (#383)."""
         src = ("def f(x, log):\n    if x:\n        try:\n"

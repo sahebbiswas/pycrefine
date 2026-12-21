@@ -4715,12 +4715,54 @@ class DecompilerGeneric(DecompilerBase):
                         ends.add(y.offset)
                         if y.opname not in ("POP_TOP", "POP_ITER"):
                             break
+                # with a loop `else:` clause the FOR_ITER goes to the clause, but a
+                # `break` jumps past it: a jump out of the body landing past the
+                # FOR_ITER target is a break destination (an inner loop's break
+                # lands inside this body, before the target)
+                for y in self.instructions:
+                    if x.offset < y.offset < target and "JUMP" in y.opname:
+                        jump_target = self._get_jump_target(y)
+                        if isinstance(jump_target, int) and jump_target > target:
+                            ends.add(jump_target)
         for body_start, guard in self.prescan.while_header_targets.items():
-            ends.add(self._loop_end_after(body_start))
+            loop_end = self._loop_end_after(body_start)
+            ends.add(loop_end)
             guard_ins = next((x for x in self.instructions if x.offset == guard), None)
+            guard_target = self._get_jump_target(guard_ins) if guard_ins is not None else None
             if guard_ins is not None:
-                ends.add(self._get_jump_target(guard_ins))
+                ends.add(guard_target)
+            # likewise a `break` jumps past a while `else:` clause, which the
+            # guard's exit target points at
+            if isinstance(guard_target, int):
+                for y in self.instructions:
+                    if body_start <= y.offset < loop_end and "JUMP" in y.opname:
+                        jump_target = self._get_jump_target(y)
+                        if isinstance(jump_target, int) and jump_target > guard_target:
+                            ends.add(jump_target)
         return ends
+
+    def _else_jump_is_threaded_break(self, ins: BytecodeInstruction, target: int) -> bool:
+        """
+        True if a jump from a deferred `else` clause to a loop head leaves the innermost
+        loop around it: the compiler threads a `break` of an inner loop that ends an outer
+        loop's body straight to the outer loop's head, and rendering it as `continue`
+        would re-enter the inner loop instead of leaving it.
+        """
+        inner_while = None
+        for body_start in self.prescan.while_header_targets:
+            if body_start <= ins.offset < self._loop_end_after(body_start) \
+                    and (inner_while is None or body_start > inner_while):
+                inner_while = body_start
+        inner_for = None
+        for x in self.instructions:
+            if x.opname == "FOR_ITER" and x.offset < ins.offset < self._get_jump_target(x) \
+                    and (inner_for is None or x.offset > inner_for):
+                inner_for = x.offset
+        if inner_for is not None and (inner_while is None or inner_for > inner_while):
+            return target != inner_for
+        if inner_while is not None:
+            return not self._is_while_head(target, only={inner_while})
+        return False
 
     def _mark_else_exit_jumps(self, region: Tuple[int, int]) -> None:
         """
@@ -4736,7 +4778,10 @@ class DecompilerGeneric(DecompilerBase):
             target = self._get_jump_target(ins)
             if self._is_loop_head_jump(ins, start):
                 self.prescan.exc_handler_jump_offsets.add(ins.offset)
-                self.prescan.exc_handler_continue_offsets.add(ins.offset)
+                if isinstance(target, int) and self._else_jump_is_threaded_break(ins, target):
+                    self.prescan.exc_handler_break_offsets.add(ins.offset)
+                else:
+                    self.prescan.exc_handler_continue_offsets.add(ins.offset)
             elif isinstance(target, int) and target >= end and target in loop_ends:
                 self.prescan.exc_handler_jump_offsets.add(ins.offset)
                 self.prescan.exc_handler_break_offsets.add(ins.offset)
