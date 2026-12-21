@@ -1,5 +1,6 @@
-"""The `else` clause of a `try` statement stays out of the protected body (#158, #162)."""
+"""The `else` clause of a `try` statement stays out of the protected body (#158, #162, #383)."""
 import ast
+import copy
 import sys
 import unittest
 
@@ -66,6 +67,83 @@ class TestTryElse(unittest.TestCase):
         src = ("def t(xs, o):\n    for x in xs:\n        try:\n            int(x)\n        except ValueError:\n"
                "            o.append('bad')\n            continue\n        else:\n            o.append(x)\n    return o\n")
         self.assert_same_results(src, "t(['1', 'a', '2'], [])")
+
+    def assert_same_log(self, source, *args_list, expect_else=True):
+        """Original and rebuilt `f(x, log)` agree, on independent deep copies of the arguments."""
+        out = decompile(source)
+        ast.parse(out)
+        original, rebuilt = _namespace(source), _namespace(out)
+        for args in args_list:
+            outcomes = []
+            for function in (rebuilt["f"], original["f"]):
+                log = []
+                try:
+                    outcomes.append(("value", function(*copy.deepcopy(args), log), log))
+                except Exception as exc:  # pylint: disable=broad-except
+                    outcomes.append(("raised", type(exc).__name__, log))
+            self.assertEqual(outcomes[0], outcomes[1], f"{args}\n{out}")
+        if expect_else:
+            self.assertIn("else:", out)
+        return out
+
+    def test_else_in_loop_with_conditional_return_in_try(self):
+        """#383: the else body was emitted unconditionally after the except clause."""
+        src = ("def f(x, log):\n    for i in range(3):\n        try:\n"
+               "            if i == 1:\n                raise ValueError()\n"
+               "            if i == 2:\n                return 'ret'\n"
+               "            log.append(('try', i))\n"
+               "        except ValueError:\n            log.append(('except', i))\n"
+               "        else:\n            log.append(('else', i))\n"
+               "        log.append(('after', i))\n    return 'done'\n")
+        self.assert_same_log(src, (0,))
+
+    def test_else_in_loop_handler_falls_through(self):
+        """No exit at all: the loop exit jump landing past the clause hid the else (#383)."""
+        src = ("def f(x, log):\n    for i in range(3):\n        try:\n"
+               "            if i == 1:\n                raise ValueError()\n"
+               "            log.append(('try', i))\n"
+               "        except ValueError:\n            log.append(('except', i))\n"
+               "        else:\n            log.append(('else', i))\n"
+               "        log.append(('after', i))\n    return 'done'\n")
+        self.assert_same_log(src, (0,))
+
+    def test_else_in_loop_with_exits_in_else(self):
+        for exit_ in ("return 'ret'", "break", "continue"):
+            with self.subTest(exit=exit_):
+                src = ("def f(x, log):\n    for i in range(3):\n        try:\n"
+                       "            if i == 1:\n                raise ValueError()\n"
+                       "            log.append(('try', i))\n"
+                       "        except ValueError:\n            log.append(('except', i))\n"
+                       f"        else:\n            if i == 2:\n                {exit_}\n"
+                       "            log.append(('else', i))\n"
+                       "        log.append(('after', i))\n"
+                       "    log.append(('end', i))\n    return 'done'\n")
+                self.assert_same_log(src, (0,))
+
+    def test_else_in_loop_handler_leaves(self):
+        # A handler that breaks makes the else clause redundant in the output (the
+        # except path never reaches it), and it is not written; behaviour still matches.
+        for exit_ in ("continue", "break", "return 'caught'"):
+            with self.subTest(exit=exit_):
+                src = ("def f(x, log):\n    for i in range(3):\n        try:\n"
+                       "            if i == 1:\n                raise ValueError()\n"
+                       "            log.append(('try', i))\n"
+                       "        except ValueError:\n            log.append(('except', i))\n"
+                       f"            {exit_}\n"
+                       "        else:\n            log.append(('else', i))\n"
+                       "        log.append(('after', i))\n"
+                       "    log.append(('end', i))\n    return 'done'\n")
+                self.assert_same_log(src, (0,), expect_else=exit_ != "break")
+
+    def test_else_under_enclosing_if(self):
+        """The enclosing `if` jump landing past the clause hid the else the same way (#383)."""
+        src = ("def f(x, log):\n    if x:\n        try:\n"
+               "            if x == 1:\n                raise ValueError()\n"
+               "            log.append(('try', x))\n"
+               "        except ValueError:\n            log.append(('except', x))\n"
+               "        else:\n            log.append(('else', x))\n"
+               "        log.append(('after', x))\n    return 'done'\n")
+        self.assert_same_log(src, (0,), (1,), (2,))
 
     def test_try_without_else_is_unchanged(self):
         src = ("def t(f):\n    try:\n        f()\n    except KeyError:\n        return 1\n    return 2\n"
