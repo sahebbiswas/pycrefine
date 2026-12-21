@@ -1,4 +1,4 @@
-"""Folded non-finite float constants are spelled as float(...) calls, not bare names (#390)."""
+"""Folded non-finite float constants are spelled executably, not as bare names (#390)."""
 import ast
 import math
 import unittest
@@ -14,8 +14,9 @@ def _namespace(code):
 
 class TestNonfiniteConstants(unittest.TestCase):
     """repr() of inf/-inf/nan is a bare name, so the constant renderer must spell
-    non-finite floats (and complex values with a non-finite part) as float()/
-    complex() calls, or the reconstructed source raises NameError when run."""
+    infinities as 1e400/-1e400 literals and NaN (and complex values with a
+    non-finite part) as float()/complex() calls, or the reconstructed source
+    raises NameError when run."""
 
     def assert_rebuilt(self, source):
         out = decompile(source)
@@ -24,13 +25,23 @@ class TestNonfiniteConstants(unittest.TestCase):
 
     def test_positive_infinity(self):
         out, f = self.assert_rebuilt("def f():\n    return 1e308 * 10\n")
-        self.assertIn("float('inf')", out)
+        self.assertIn("return 1e400", out)
+        self.assertNotIn("float('inf')", out)
         self.assertEqual(f(), math.inf)
 
     def test_negative_infinity_in_tuple(self):
         out, f = self.assert_rebuilt("def f():\n    return (1, -1e308 * 10)\n")
-        self.assertIn("float('-inf')", out)
+        self.assertIn("(1, -1e400)", out)
+        self.assertNotIn("float('-inf')", out)
         self.assertEqual(f(), (1, -math.inf))
+
+    def test_infinity_does_not_resolve_float_through_user_binding(self):
+        # The literal spelling needs no builtin name, so a parameter called
+        # float cannot hijack (or break) the reconstructed constant.
+        out, f = self.assert_rebuilt("def f(float, inf):\n    return 1e400\n")
+        self.assertIn("return 1e400", out)
+        self.assertNotIn("float('inf')", out)
+        self.assertEqual(f(None, math.inf), math.inf)
 
     def test_nan(self):
         source = "def f():\n    return 1e308 * 10 - 1e308 * 10\n"
@@ -57,21 +68,33 @@ class TestNonfiniteConstants(unittest.TestCase):
         self.assertEqual(math.copysign(1.0, rebuilt), -1.0)
 
     def test_complex_with_infinite_part(self):
-        _out, f = self.assert_rebuilt("def f():\n    return 1e308 * 10 + 1j\n")
+        out, f = self.assert_rebuilt("def f():\n    return 1e308 * 10 + 1j\n")
+        self.assertIn("complex(1e400, 1.0)", out)
         self.assertEqual(f(), complex(math.inf, 1.0))
 
     def test_infinity_as_dict_key(self):
-        _out, f = self.assert_rebuilt("def f():\n    return {1e308 * 10: 'a', 2: 'b'}\n")
+        out, f = self.assert_rebuilt("def f():\n    return {1e308 * 10: 'a', 2: 'b'}\n")
+        self.assertIn("{1e400: 'a', 2: 'b'}", out)
         self.assertEqual(f(), {math.inf: "a", 2: "b"})
 
+    def test_complex_infinity_as_dict_key(self):
+        # The key tuple is not literal-evaluable, so this also pins that the
+        # ast fallback keeps the rendered 1e400 spelling (ast.unparse would
+        # respell it 1e309).
+        out, f = self.assert_rebuilt("def f():\n    return {1e308 * 10 + 1j: 'a', 2: 'b'}\n")
+        self.assertIn("{complex(1e400, 1.0): 'a', 2: 'b'}", out)
+        self.assertEqual(f(), {complex(math.inf, 1.0): "a", 2: "b"})
+
     def test_infinity_in_frozenset(self):
-        _out, f = self.assert_rebuilt("def f(x):\n    return x in {1e308 * 10, 1}\n")
+        out, f = self.assert_rebuilt("def f(x):\n    return x in {1e308 * 10, 1}\n")
+        self.assertIn("frozenset({1, 1e400})", out)
         self.assertTrue(f(1))
         self.assertTrue(f(math.inf))
         self.assertFalse(f(2))
 
     def test_infinity_as_default(self):
-        _out, f = self.assert_rebuilt("def f(x=1e308 * 10):\n    return x\n")
+        out, f = self.assert_rebuilt("def f(x=1e308 * 10):\n    return x\n")
+        self.assertIn("def f(x=1e400):", out)
         self.assertEqual(f(), math.inf)
 
     def test_finite_floats_unchanged(self):

@@ -981,10 +981,10 @@ class TestDeterministicConstants(unittest.TestCase):
     def test_nan_and_infinity_do_not_break_sorting(self):
         from pycrefine import _const_repr
         out = _const_repr(frozenset({float("nan"), float("inf"), float("-inf"), 0.0, 1}))
-        self.assertEqual(out, "frozenset({float('-inf'), 0.0, 1, float('inf'), float('nan')})")
+        self.assertEqual(out, "frozenset({-1e400, 0.0, 1, 1e400, float('nan')})")
         # an int too large for a float must not trip the NaN check
         self.assertEqual(
-            _const_repr(frozenset({float("inf"), 10 ** 400, 1})), f"frozenset({{1, {10 ** 400}, float('inf')}})")
+            _const_repr(frozenset({float("inf"), 10 ** 400, 1})), f"frozenset({{1, {10 ** 400}, 1e400}})")
 
     def test_equal_numbers_that_render_differently_have_one_order(self):
         # (1, nan) and (1.0, nan) can both be members of one set, compare equal by

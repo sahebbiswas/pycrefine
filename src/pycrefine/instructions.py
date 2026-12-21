@@ -76,10 +76,11 @@ def _const_repr(value: Any) -> str:
     PYTHONHASHSEED (and, for None or other objects hashed by address, from run to
     run), so its plain ``repr()`` makes the decompiler's output unstable. Sets are
     rendered with their elements sorted (see _const_sort_key), including sets
-    nested inside tuples. Non-finite floats are spelled as ``float(...)`` calls,
-    because their ``repr()`` is the bare name ``inf``/``-inf``/``nan``, which is
-    not defined in the reconstructed source. Every other constant is spelled
-    exactly as ``repr()``.
+    nested inside tuples. Infinities are spelled as the literals ``1e400`` and
+    ``-1e400``; NaN has no literal spelling, so it is spelled as a
+    ``float(...)`` call. Their ``repr()`` is the bare name ``inf``/``-inf``/
+    ``nan``, which is not defined in the reconstructed source. Every other
+    constant is spelled exactly as ``repr()``.
     """
     if isinstance(value, (frozenset, set)):
         items = ", ".join(_const_repr(v) for v in sorted(value, key=_const_sort_key))
@@ -91,10 +92,10 @@ def _const_repr(value: Any) -> str:
         return f"({items},)" if len(value) == 1 else f"({items})"
     if isinstance(value, float) and not math.isfinite(value):
         if math.isnan(value):
-            spelling = "-nan" if math.copysign(1.0, value) < 0 else "nan"
+            spelling = "float('-nan')" if math.copysign(1.0, value) < 0 else "float('nan')"
         else:
-            spelling = "inf" if value > 0 else "-inf"
-        return f"float('{spelling}')"
+            spelling = "1e400" if value > 0 else "-1e400"
+        return spelling
     if isinstance(value, complex) and not (
             math.isfinite(value.real) and math.isfinite(value.imag)):
         return f"complex({_const_repr(value.real)}, {_const_repr(value.imag)})"

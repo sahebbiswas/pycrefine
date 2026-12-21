@@ -9890,9 +9890,9 @@ class DecompilerGeneric(DecompilerBase):
             return
 
         # keys_val is e.g. "('a', 'b')" or "(0, 1)". A key that is not a literal
-        # (float('inf'), frozenset({...})) makes the tuple unparseable by
-        # literal_eval; then split the rendered tuple with ast and keep each
-        # element's rendered text as the key.
+        # (float('nan'), complex(...), frozenset({...})) makes the tuple
+        # unparseable by literal_eval; then split the rendered tuple with ast
+        # and keep each element's rendered text as the key.
         import ast
         key_strs = None
         try:
@@ -9903,7 +9903,10 @@ class DecompilerGeneric(DecompilerBase):
             except SyntaxError:
                 node = None
             if isinstance(node, ast.Tuple):
-                key_strs = [ast.unparse(elt) for elt in node.elts]
+                # Keep the rendered text itself: ast.unparse would respell an
+                # infinity literal 1e400 as 1e309.
+                key_strs = [ast.get_source_segment(keys_val, elt) or ast.unparse(elt)
+                            for elt in node.elts]
         if key_strs is None:
             self._report(AMBIGUOUS_EXPRESSION, f"dict keys {keys_val!r} are not a tuple literal", instr)
             key_strs = [repr(k.strip("'\"")) for k in str(keys_val).strip("() ").split(",") if k.strip()]
