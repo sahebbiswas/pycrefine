@@ -144,6 +144,17 @@ class _MergedDisplay(str):
     """
 
 
+class _HashedSetDisplay(str):
+    """A set display whose leading items the original already hashed, as source text.
+
+    ``{a, *(), b()}`` hashes ``a`` in its initial ``BUILD_SET``, before ``b()`` is
+    evaluated. When the starred operand folds away (an empty or literal display), the
+    display left on the stack is just ``{a}``, and appending a trailing item to its
+    text would give ``{a, b()}``, which evaluates ``b()`` before hashing ``a``. The
+    type lets the ``SET_ADD`` that follows keep the boundary as ``{*{a}, b()}``.
+    """
+
+
 class _FStringField(str):
     """One replacement field of an f-string (``{x!r:>5}``), as the source text of the whole f-string.
 

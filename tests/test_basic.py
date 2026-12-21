@@ -594,6 +594,82 @@ class TestStarredSetDisplay(unittest.TestCase):
                         "return len({*()})", "return {*[a, *b()]}")
         self.assertNotIn("_res", out)
 
+    def test_leading_set_keeps_construction_boundary(self):
+        # a is hashed by the initial BUILD_SET, before b() is evaluated, so
+        # folding the empty starred operand away must not merge b() into the
+        # display text ({a, b()} would call b() first and succeed).
+        src = (
+            "def f():\n"
+            "    state = {'ok': False}\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            if not state['ok']:\n"
+            "                raise ValueError('not yet')\n"
+            "            return 1\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    a = A()\n"
+            "    def b():\n"
+            "        state['ok'] = True\n"
+            "        return 3\n"
+            "    return len({a, *(), b()})\n"
+        )
+        out = decompile(src)
+        self.assertIn("{*{a}, b()}", out)
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            with self.assertRaises(ValueError, msg=f"decompiled to:\n{out}"):
+                ns["f"]()
+        # A folded literal operand erases the same boundary; a literal
+        # trailing item and a starred operand keep their plain shapes.
+        out = decompile(
+            "def a(a, b): return {a, *(1, 2), b()}\n"
+            "def b(a): return {a, *(), 99}\n"
+            "def c(a, xs, b): return {a, *xs, b()}\n"
+            "def d(xs): return {0, *xs, 99}\n"
+        )
+        assert_contains(out, "return {*{a, 1, 2}, b()}", "return {a, 99}",
+                        "return {a, *xs, b()}", "return {0, *xs, 99}")
+
+    def test_cr_in_string_inside_merged_display(self):
+        # _format_val emits a string holding CR and LF as a triple-quoted
+        # literal; the AST counts the lone CR as a line break, so extracting
+        # the items after it must split lines on Python's newline rules.
+        import copy
+
+        cases = (
+            ("def f(xs): return [\"a\\rb\\nc\", 7, *xs]", [([8],), ([],)]),
+            ("def f(xs): return [\"a\\r\\nb\", 7, *xs]", [([8],)]),
+            ("def f(d): return {\"a\\rb\\nc\": 7, **d}", [({"x": 1},)]),
+            ("def f(xs): return {\"a\\rb\\nc\", 7, *xs}", [([8],)]),
+        )
+        for src, argsets in cases:
+            out = decompile(src)
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                # A literal CR in the triple-quoted output reads back as LF
+                # (source newline translation, as on main); what this pins is
+                # that decompilation completes and the items after the string
+                # are extracted intact.
+                def normalized(value):
+                    if isinstance(value, str):
+                        return value.replace("\r\n", "\n").replace("\r", "\n")
+                    if isinstance(value, list):
+                        return [normalized(item) for item in value]
+                    if isinstance(value, (set, frozenset)):
+                        return {normalized(item) for item in value}
+                    if isinstance(value, dict):
+                        return {normalized(k): normalized(v) for k, v in value.items()}
+                    return value
+
+                self.assertEqual(normalized(results[0]), results[1],
+                                 f"{src} decompiled to:\n{out}")
+
     def test_nested_starred_keeps_construction_boundary(self):
         # The list finishes before a is hashed, so b() can enable a.__hash__.
         # Folding to {a, *b()} would hash a first and raise.
