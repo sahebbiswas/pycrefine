@@ -6,6 +6,7 @@ that holds the `return`, and the handlers of a `try` around nested loops were wr
 Each shape is decompiled and run against the original, on every Python the suite runs on.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -36,7 +37,7 @@ class TestReturnFromLoopInTry(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(_outcome(rebuilt["f"], args), _outcome(original["f"], args), f"{args}\n{out}")
+            self.assertEqual(_outcome(rebuilt["f"], copy.deepcopy(args)), _outcome(original["f"], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_the_reproduction(self):

@@ -6,6 +6,7 @@ with `async`. 3.10 guards the loop with a `SETUP_FINALLY` block instead of a tab
 """
 import ast
 import asyncio
+import copy
 import sys
 import unittest
 
@@ -61,7 +62,7 @@ class TestAsyncFor(unittest.TestCase):
         original, rebuilt = _namespace(source), _namespace(out)
         check = _collect if generator else _outcome
         for args in calls:
-            self.assertEqual(check(rebuilt[name], args), check(original[name], args), f"{args}\n{out}")
+            self.assertEqual(check(rebuilt[name], copy.deepcopy(args)), check(original[name], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_async_for_over_an_iterator(self):

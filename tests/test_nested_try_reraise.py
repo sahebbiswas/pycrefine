@@ -6,6 +6,7 @@ as the `else` of the outer one, or was lost. Each shape is decompiled and run ag
 on every Python the suite runs on.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -35,7 +36,7 @@ class TestNestedTryReraise(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(_outcome(rebuilt["f"], args), _outcome(original["f"], args), f"{args}\n{out}")
+            self.assertEqual(_outcome(rebuilt["f"], copy.deepcopy(args)), _outcome(original["f"], copy.deepcopy(args)), f"{args}\n{out}")
         self.assertNotIn("else:", out)
         return out
 

@@ -7,6 +7,7 @@ nothing named it: its code was written after the `try` (3.9, 3.10, 3.11) or as s
 Each shape is decompiled and run against the original, on every Python the suite runs on.
 """
 import ast
+import copy
 import os
 import unittest
 
@@ -40,7 +41,7 @@ class TestBareExceptAfterTyped(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(_outcome(rebuilt["f"], args), _outcome(original["f"], args), f"{args}\n{out}")
+            self.assertEqual(_outcome(rebuilt["f"], copy.deepcopy(args)), _outcome(original["f"], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_the_reproduction(self):

@@ -5,6 +5,7 @@ was not recognised as the place that uses its value: `[a if c else b]` came out 
 `(a if c else b, 2)` as an empty `if` followed by `(b, 2)`.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -24,7 +25,7 @@ class TestTernaryInDisplays(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in ((True, 1, 2), (False, 1, 2), (True, 0, 5), (False, 7, 0)):
-            self.assertEqual(rebuilt["f"](*args), original["f"](*args), f"{args}\n{out}")
+            self.assertEqual(rebuilt["f"](*copy.deepcopy(args)), original["f"](*copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_list_with_the_conditional_alone(self):

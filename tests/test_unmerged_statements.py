@@ -6,6 +6,7 @@ after the first pass instead of looping on. Each shape is decompiled and run aga
 every Python the suite runs on.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -31,7 +32,7 @@ class TestUnmergedStatements(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(_outcome(rebuilt["f"], args), _outcome(original["f"], args), f"{args}\n{out}")
+            self.assertEqual(_outcome(rebuilt["f"], copy.deepcopy(args)), _outcome(original["f"], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_an_if_before_a_store_of_the_same_name_is_not_a_conditional_expression(self):

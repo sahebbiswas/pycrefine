@@ -1,6 +1,7 @@
 """Default parameter values (positional and keyword-only), lambdas, and assert (#157, #203)."""
 import ast
 import contextlib
+import copy
 import io
 import unittest
 
@@ -81,7 +82,7 @@ class TestAssert(unittest.TestCase):
             namespace = {}
             exec(compile(code, "<t>", "exec"), namespace)
             try:
-                results.append(("ok", namespace["g"](*args, **kwargs)))
+                results.append(("ok", namespace["g"](*copy.deepcopy(args), **copy.deepcopy(kwargs))))
             except AssertionError as exc:
                 results.append(("raised", exc.args))
         return results

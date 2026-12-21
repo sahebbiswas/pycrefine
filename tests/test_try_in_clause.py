@@ -5,6 +5,7 @@ end each path in its own copy of the code after the statement. The inner handler
 outer try, written after the outer `return`, which is not valid Python.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -31,7 +32,7 @@ class TestTryInClause(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for value in values:
-            self.assertEqual(_call(rebuilt, name, value), _call(original, name, value), f"{value!r}\n{out}")
+            self.assertEqual(_call(rebuilt, name, copy.deepcopy(value)), _call(original, name, copy.deepcopy(value)), f"{value!r}\n{out}")
         return out
 
     def test_the_reproduction(self):

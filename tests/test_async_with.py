@@ -7,6 +7,7 @@ call, and an awaited `WITH_EXCEPT_START` in the handler.
 """
 import ast
 import asyncio
+import copy
 import sys
 import unittest
 
@@ -57,7 +58,7 @@ class TestAsyncWith(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(_outcome(rebuilt[name], args), _outcome(original[name], args), f"{args}\n{out}")
+            self.assertEqual(_outcome(rebuilt[name], copy.deepcopy(args)), _outcome(original[name], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_async_with_and_as(self):

@@ -5,6 +5,7 @@ recognised as a conditional expression, so `s += a if c else b` came out as two 
 newline came out as `msg = (msg += '''...''')`, which does not parse.
 """
 import ast
+import copy
 import itertools
 import unittest
 
@@ -24,7 +25,7 @@ class TestInplaceAfterBranch(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _function(source), _function(out)
         for args in argument_sets:
-            self.assertEqual(rebuilt(*args), original(*args), f"{args!r}\n{out}")
+            self.assertEqual(rebuilt(*copy.deepcopy(args)), original(*copy.deepcopy(args)), f"{args!r}\n{out}")
         return out
 
     def test_augmented_conditional_expression(self):

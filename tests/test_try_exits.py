@@ -3,6 +3,7 @@
 Each shape is decompiled and run against the original, on every Python the suite runs on.
 """
 import ast
+import copy
 import sys
 import unittest
 
@@ -30,7 +31,9 @@ class TestTryExits(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(_outcome(rebuilt["f"], args), _outcome(original["f"], args), f"{args}\n{out}")
+            # Deep copies: sharing args would let the rebuilt call mutate the
+            # original's input, and a body returning xs would compare xs to itself.
+            self.assertEqual(_outcome(rebuilt["f"], copy.deepcopy(args)), _outcome(original["f"], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_continue_in_a_try(self):

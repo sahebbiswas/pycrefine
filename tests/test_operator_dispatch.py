@@ -3,6 +3,7 @@
 Every operator of the tables is decompiled and run against the original, on every Python the suite runs on.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -24,7 +25,7 @@ class TestOperatorHandlers(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source), _namespace(out)
         for args in calls:
-            self.assertEqual(rebuilt["f"](*args), original["f"](*args), f"{args}\n{out}")
+            self.assertEqual(rebuilt["f"](*copy.deepcopy(args)), original["f"](*copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_every_binary_operator(self):
