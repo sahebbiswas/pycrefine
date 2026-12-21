@@ -163,6 +163,51 @@ class TestTryElse(unittest.TestCase):
                "                log.append('else')\n    return log\n")
         self.assert_same_log(src, ([1], True), ([1], False), (['a'], True))
 
+    def test_else_if_else_in_inverted_guard_while(self):
+        """An if/else at the tail of the else clause is not a break.
+
+        An inner while that ends an outer loop body has an inverted guard:
+        it jumps into the body, so its target is not the loop exit. Using
+        that target as the bound for break destinations collected the
+        if/else jump to the code after the try as a break destination,
+        and the jump was rebuilt as a spurious `break` (3.13+).
+        """
+        # 3.12 does not set this else clause aside at all (pre-existing);
+        # the behaviour still has to match.
+        expect_else = sys.version_info[:2] != (3, 12)
+        src = ("def f(xs, log):\n    for x in xs:\n        n = x\n"
+               "        while n > 0:\n            n -= 1\n"
+               "            try:\n                int('1')\n"
+               "            except ValueError:\n                log.append('bad')\n"
+               "            else:\n                if n == 1:\n"
+               "                    log.append('one')\n"
+               "                else:\n                    log.append('other')\n"
+               "            log.append(n)\n    return log\n")
+        self.assert_same_log(src, ([3, 2],), ([1],), ([],), expect_else=expect_else)
+        src = ("def f(xs, log):\n    i = 0\n    while i < len(xs):\n"
+               "        n = xs[i]\n        i += 1\n"
+               "        while n > 0:\n            n -= 1\n"
+               "            try:\n                int('1')\n"
+               "            except ValueError:\n                log.append('bad')\n"
+               "            else:\n                if n == 1:\n"
+               "                    log.append('one')\n"
+               "                else:\n                    log.append('other')\n"
+               "            log.append(n)\n    return log\n")
+        self.assert_same_log(src, ([3, 2],), ([1],), ([],), expect_else=expect_else)
+
+    def test_else_real_break_in_inner_while_still_breaks(self):
+        """Limiting break destinations must not lose a real break in the else."""
+        src = ("def f(xs, log):\n    for x in xs:\n        n = x\n"
+               "        while n > 0:\n            n -= 1\n"
+               "            try:\n                int('1')\n"
+               "            except ValueError:\n                log.append('bad')\n"
+               "            else:\n                if n == 1:\n"
+               "                    break\n"
+               "                log.append('other')\n"
+               "            log.append(n)\n"
+               "        log.append('after')\n    return log\n")
+        self.assert_same_log(src, ([3, 2],), ([1],), ([],))
+
     def test_else_under_enclosing_if(self):
         """The enclosing `if` jump landing past the clause hid the else the same way (#383)."""
         src = ("def f(x, log):\n    if x:\n        try:\n"

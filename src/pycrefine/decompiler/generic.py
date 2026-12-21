@@ -4725,12 +4725,22 @@ class DecompilerGeneric(DecompilerBase):
             ends.add(loop_end)
             guard_ins = next((x for x in self.instructions if x.offset == guard), None)
             guard_target = self._get_jump_target(guard_ins) if guard_ins is not None else None
-            if guard_ins is not None:
+            # An inverted guard jumps *into* the body when the condition holds
+            # (the loop leaves by the jump after it, back to an enclosing head),
+            # so its target is the body entry, not the exit: scanning past it
+            # would collect every forward jump target in the body as a `break`
+            # destination. The real exit is the end of the loop.
+            if guard in self.prescan.inverted_guards:
+                exit_target = loop_end
+            elif isinstance(guard_target, int):
+                exit_target = guard_target
                 ends.add(guard_target)
+            else:
+                exit_target = None
             # likewise a `break` jumps past a while `else:` clause, which the
             # guard's exit target points at
-            if isinstance(guard_target, int):
-                ends.update(self._break_destinations_past(body_start, loop_end, guard_target))
+            if exit_target is not None:
+                ends.update(self._break_destinations_past(body_start, loop_end, exit_target))
         return ends
 
     def _break_destinations_past(self, lo: int, hi: int, past: int) -> set:
