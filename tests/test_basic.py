@@ -559,6 +559,13 @@ class TestStarredSetDisplay(unittest.TestCase):
         ("def f(): return {*[1, 2]}", [()]),
         ("def f(xs): return {*(x * 2 for x in xs)}", [([1, 2],)]),
         ("def f(xs): return {*xs} | {9}", [([1],)]),
+        # The empty set must not look up the name set, and an actual
+        # frozenset(...) call must not fold like a constant frozenset.
+        ("def f(set): return {*()}", [(lambda: [7],)]),
+        ("def f(frozenset): return {*frozenset()}", [(lambda: [1, 2],)]),
+        ("def f(frozenset): return {*frozenset({1, 2})}", [(lambda s: [9],)]),
+        ("def f(frozenset): return {*frozenset([1, 2])}", [(lambda s: [9],)]),
+        ("def f(a, b): return {*[a, *b()]}", [(1, lambda: [2])]),
     )
 
     def test_same_behavior(self):
@@ -580,9 +587,39 @@ class TestStarredSetDisplay(unittest.TestCase):
             "def a(xs): return {*xs}\n"
             "def b(xs): return {0, *xs, 99}\n"
             "def c(xs, ys): return {*xs, *ys}\n"
+            "def d(set): return len({*()})\n"
+            "def e(a, b): return {*[a, *b()]}\n"
         )
-        assert_contains(out, "return {*xs}", "return {0, *xs, 99}", "return {*xs, *ys}")
+        assert_contains(out, "return {*xs}", "return {0, *xs, 99}", "return {*xs, *ys}",
+                        "return len({*()})", "return {*[a, *b()]}")
         self.assertNotIn("_res", out)
+
+    def test_nested_starred_keeps_construction_boundary(self):
+        # The list finishes before a is hashed, so b() can enable a.__hash__.
+        # Folding to {a, *b()} would hash a first and raise.
+        src = (
+            "def f():\n"
+            "    state = {'ok': False}\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            if not state['ok']:\n"
+            "                raise ValueError('not yet')\n"
+            "            return 1\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    a = A()\n"
+            "    def b():\n"
+            "        state['ok'] = True\n"
+            "        return [3]\n"
+            "    return len({*[a, *b()]})\n"
+        )
+        out = decompile(src)
+        results = []
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            results.append(ns["f"]())
+        self.assertEqual(results, [2, 2], f"decompiled to:\n{out}")
 
 
 class TestVariableAnnotations(unittest.TestCase):

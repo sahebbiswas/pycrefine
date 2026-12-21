@@ -35,7 +35,7 @@ from .._constants import (
 from ..codeobj import _is_code
 from .base import DecompilerBase
 from ..expr import (StackNULL, with_unknown_origin, _AwaitExpr, _YieldExpr, _BoolExpr, _ChainedUnknown, _ChainedValue, _CollectionAccumSentinel, _ConvertedValue, _FString,
-                    _FStringField, _MergedDisplay, _TInterpolation, _TInterpolations, _UnpackAccessor, _unary_operand, is_unknown)
+                    _ConstantFrozenset, _FStringField, _MergedDisplay, _TInterpolation, _TInterpolations, _UnpackAccessor, _unary_operand, is_unknown)
 from ..diagnostics import (AMBIGUOUS_EXPRESSION, INTERNAL_ERROR, STACK_UNDERFLOW, UNKNOWN_CONTROL_FLOW,
                            UNSUPPORTED_OPCODE, UNSUPPORTED_VERSION_CONSTRUCT, DecompilationError)
 from .state import DocState, EmissionState, PrescanState
@@ -6711,7 +6711,11 @@ class DecompilerGeneric(DecompilerBase):
                     self.stack.append(name)
                     return
             if "CONST" in opname or "SMALL_INT" in opname:
-                self.stack.append(self._format_val(val))
+                text = self._format_val(val)
+                # Keep the provenance: a constant frozenset renders like a
+                # frozenset(...) call, but only the constant may be folded
+                # into a set display by the SET_UPDATE that follows.
+                self.stack.append(_ConstantFrozenset(text) if isinstance(val, frozenset) else text)
             else:
                 self.stack.append(str(val))
                 
@@ -10104,10 +10108,23 @@ class DecompilerGeneric(DecompilerBase):
             return None
         if not isinstance(node, node_type):
             return None
+        # Slice segments out of the encoded text by the children's own offsets:
+        # ast.get_source_segment re-splits the whole text on every call, which
+        # makes extracting a large constant display quadratic. Column offsets
+        # are UTF-8 byte offsets within their line, so keep the lines encoded.
+        lines = text.encode("utf-8").split(b"\n")
+
+        def segment(child: ast.expr) -> Optional[str]:
+            if child.end_lineno is None or child.end_col_offset is None:
+                return None
+            if child.lineno == child.end_lineno:
+                return lines[child.lineno - 1][child.col_offset:child.end_col_offset].decode("utf-8")
+            return ast.get_source_segment(text, child)
+
         def item(child: ast.expr, probe: str, pick) -> str:
             # The source segment of a parenthesized child leaves the parentheses out; keep them
             # when the bare text would not parse back as the same child in its place.
-            seg = ast.get_source_segment(text, child)
+            seg = segment(child)
             if seg is None:
                 return ast.unparse(child)
             try:
@@ -10396,38 +10413,65 @@ class DecompilerGeneric(DecompilerBase):
             found.append((number, name, texts[0]))
         return found or None
 
+    @classmethod
+    def _constant_display_items(cls, text: str) -> Optional[str]:
+        """
+        The items of the tuple, list or set display *text* when every item is a
+        literal, else None. Folding a display with computed items into a set
+        display would hash each item before the later items are evaluated,
+        where the original finishes the display first (``{*[a, *b()]}`` must
+        not become ``{a, *b()}``); literal items have no such order to keep.
+        """
+        try:
+            node = ast.parse(text, mode="eval").body
+        except SyntaxError:
+            return None
+        if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return None
+
+        def literal(child: ast.expr) -> bool:
+            if isinstance(child, ast.Constant):
+                return True
+            if isinstance(child, ast.UnaryOp) and isinstance(child.op, (ast.USub, ast.UAdd)):
+                return literal(child.operand)
+            if isinstance(child, (ast.Tuple, ast.List, ast.Set)):
+                return all(literal(elt) for elt in child.elts)
+            return False
+
+        if not all(literal(elt) for elt in node.elts):
+            return None
+        return cls._display_items(text, type(node))
+
     def _op_set_update(self, instr: BytecodeInstruction):
         # A set display with a starred item, ``{0, *xs, 99}``, is built as BUILD_SET of the
         # leading items, then SET_UPDATE with the iterable (SET_ADD adds any trailing items).
         # Fold the iterable back into the display, as _op_list_extend does for lists; dropping
         # the base here lost the set construction itself (#387).
         if len(self.stack) >= 2:
-            val = str(self.stack.pop())
+            raw_val = self.stack.pop()
+            val = str(raw_val)
             base = str(self.stack.pop())
             have = "" if base == "set()" else self._display_items(base, ast.Set)
             extra = None
-            if val.startswith("frozenset({") and val.endswith("})"):
+            if isinstance(raw_val, _ConstantFrozenset):
                 # A constant frozenset (BUILD_SET 0, LOAD_CONST frozenset, SET_UPDATE 1):
-                # its items fold into the display like a set display's.
-                extra = self._display_items(val[10:-1], ast.Set)
-            elif val.startswith("frozenset([") and val.endswith("])"):
-                extra = self._display_items("{" + val[11:-2] + "}", ast.Set)
-            elif val == "frozenset()":
-                extra = ""
+                # its items fold into the display. The type is the provenance; an
+                # actual frozenset(...) call renders the same and stays starred.
+                # Slicing the items out keeps a large constant display linear.
+                extra = "" if val == "frozenset()" else val[len("frozenset({"):-len("})")]
             if extra is None:
-                # A tuple, list or set display folds item by item (``{*(1, 2)}`` is ``{1, 2}``);
-                # anything else stays a starred item.
-                for node_type in (ast.Tuple, ast.List, ast.Set):
-                    extra = self._display_items(val, node_type)
-                    if extra is not None:
-                        break
+                # A literal tuple, list or set display folds item by item
+                # (``{*(1, 2)}`` is ``{1, 2}``); anything else stays a starred item.
+                extra = self._constant_display_items(val)
             if extra is None:
                 extra = self._unpacked("*", val)
             if have is not None:
                 inner = ", ".join(part for part in (have, extra) if part)
-                self.stack.append("{" + inner + "}" if inner else "set()")
+                # {*()} spells the empty set without looking up the name set.
+                self.stack.append("{" + inner + "}" if inner else "{*()}")
             else:
-                self.stack.append("{" + self._unpacked("*", base) + ", " + extra + "}")
+                inner = ", ".join(part for part in (self._unpacked("*", base), extra) if part)
+                self.stack.append("{" + inner + "}")
 
     def _op_map_add(self, instr: BytecodeInstruction):
         self._collection_mutator(instr, "map")

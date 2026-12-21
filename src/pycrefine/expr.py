@@ -122,6 +122,18 @@ class _UnpackAccessor(str):
     """
 
 
+class _ConstantFrozenset(str):
+    """A frozenset code-object constant, as its rendered ``frozenset({...})`` text.
+
+    The compiler folds a constant set display into ``BUILD_SET 0``,
+    ``LOAD_CONST frozenset(...)``, ``SET_UPDATE``, so the set update that
+    follows may fold the items back into the display. An actual
+    ``frozenset(...)`` call renders as the same text, though, and folding
+    that would discard the callee when the name is rebound. The type is the
+    provenance that tells the two apart.
+    """
+
+
 class _MergedDisplay(str):
     """A dict display built by ``{k: v, **d}`` (``DICT_UPDATE``), as source text.
 
