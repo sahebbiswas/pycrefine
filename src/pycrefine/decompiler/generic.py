@@ -4719,11 +4719,7 @@ class DecompilerGeneric(DecompilerBase):
                 # `break` jumps past it: a jump out of the body landing past the
                 # FOR_ITER target is a break destination (an inner loop's break
                 # lands inside this body, before the target)
-                for y in self.instructions:
-                    if x.offset < y.offset < target and "JUMP" in y.opname:
-                        jump_target = self._get_jump_target(y)
-                        if isinstance(jump_target, int) and jump_target > target:
-                            ends.add(jump_target)
+                ends.update(self._break_destinations_past(x.offset, target, target))
         for body_start, guard in self.prescan.while_header_targets.items():
             loop_end = self._loop_end_after(body_start)
             ends.add(loop_end)
@@ -4734,11 +4730,17 @@ class DecompilerGeneric(DecompilerBase):
             # likewise a `break` jumps past a while `else:` clause, which the
             # guard's exit target points at
             if isinstance(guard_target, int):
-                for y in self.instructions:
-                    if body_start <= y.offset < loop_end and "JUMP" in y.opname:
-                        jump_target = self._get_jump_target(y)
-                        if isinstance(jump_target, int) and jump_target > guard_target:
-                            ends.add(jump_target)
+                ends.update(self._break_destinations_past(body_start, loop_end, guard_target))
+        return ends
+
+    def _break_destinations_past(self, lo: int, hi: int, past: int) -> set:
+        """Jump targets from [lo, hi) landing past *past*: `break` destinations past a loop `else:`."""
+        ends = set()
+        for y in self.instructions:
+            if lo <= y.offset < hi and "JUMP" in y.opname:
+                jump_target = self._get_jump_target(y)
+                if isinstance(jump_target, int) and jump_target > past:
+                    ends.add(jump_target)
         return ends
 
     def _else_jump_is_threaded_break(self, ins: BytecodeInstruction, target: int) -> bool:
