@@ -10397,26 +10397,37 @@ class DecompilerGeneric(DecompilerBase):
         return found or None
 
     def _op_set_update(self, instr: BytecodeInstruction):
-        # Python 3.9+ frozenset literals generate: BUILD_SET 0, LOAD_CONST frozenset, SET_UPDATE 1
-        if self.stack:
+        # A set display with a starred item, ``{0, *xs, 99}``, is built as BUILD_SET of the
+        # leading items, then SET_UPDATE with the iterable (SET_ADD adds any trailing items).
+        # Fold the iterable back into the display, as _op_list_extend does for lists; dropping
+        # the base here lost the set construction itself (#387).
+        if len(self.stack) >= 2:
             val = str(self.stack.pop())
-            # We want to represent the updated set. The base is TOS.
-            if self.stack:
-                base = str(self.stack.pop())
-                # If base is an empty set (set()), and val is frozenset({a, b}),
-                # we render the inner literal without frozenset wrap for the argument.
-                # E.g. val is "frozenset({'A', 'B'})" -> "{'A', 'B'}"
-                # Or if val is just a set constructor.
-                if val.startswith("frozenset({") and val.endswith("})"):
-                    inner = val[10:-1]  # removes frozenset( and )
-                    self.stack.append(inner)
-                elif val.startswith("frozenset([") and val.endswith("])"):
-                    inner = "{" + val[11:-2] + "}"
-                    self.stack.append(inner)
-                else:
-                    self.stack.append(val)
+            base = str(self.stack.pop())
+            have = "" if base == "set()" else self._display_items(base, ast.Set)
+            extra = None
+            if val.startswith("frozenset({") and val.endswith("})"):
+                # A constant frozenset (BUILD_SET 0, LOAD_CONST frozenset, SET_UPDATE 1):
+                # its items fold into the display like a set display's.
+                extra = self._display_items(val[10:-1], ast.Set)
+            elif val.startswith("frozenset([") and val.endswith("])"):
+                extra = self._display_items("{" + val[11:-2] + "}", ast.Set)
+            elif val == "frozenset()":
+                extra = ""
+            if extra is None:
+                # A tuple, list or set display folds item by item (``{*(1, 2)}`` is ``{1, 2}``);
+                # anything else stays a starred item.
+                for node_type in (ast.Tuple, ast.List, ast.Set):
+                    extra = self._display_items(val, node_type)
+                    if extra is not None:
+                        break
+            if extra is None:
+                extra = self._unpacked("*", val)
+            if have is not None:
+                inner = ", ".join(part for part in (have, extra) if part)
+                self.stack.append("{" + inner + "}" if inner else "set()")
             else:
-                self.stack.append(val)
+                self.stack.append("{" + self._unpacked("*", base) + ", " + extra + "}")
 
     def _op_map_add(self, instr: BytecodeInstruction):
         self._collection_mutator(instr, "map")

@@ -547,6 +547,44 @@ class TestStarredTupleDisplay(unittest.TestCase):
         self.assertNotIn("_res", out)
 
 
+class TestStarredSetDisplay(unittest.TestCase):
+    """A set display with a starred item keeps the set construction (#387)."""
+
+    CASES = (
+        ("def f(xs): return {*xs}", [([1, 2, 2],), ([],), ("ab",)]),
+        ("def f(xs): return {0, *xs, 99}", [([1, 2],), ([],)]),
+        ("def f(xs, ys): return {*xs, *ys}", [([1], [2, 2]), ([], [])]),
+        ("def f(xs): return {*xs, 99}", [([1],)]),
+        ("def f(): return {*(1, 2)}", [()]),
+        ("def f(): return {*[1, 2]}", [()]),
+        ("def f(xs): return {*(x * 2 for x in xs)}", [([1, 2],)]),
+        ("def f(xs): return {*xs} | {9}", [([1],)]),
+    )
+
+    def test_same_behavior(self):
+        import copy
+
+        for src, argsets in self.CASES:
+            out = decompile(src)
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                self.assertEqual(results[0], results[1], f"{src} decompiled to:\n{out}")
+                self.assertIsInstance(results[1], set, f"{src} decompiled to:\n{out}")
+
+    def test_source_keeps_the_displays(self):
+        out = decompile(
+            "def a(xs): return {*xs}\n"
+            "def b(xs): return {0, *xs, 99}\n"
+            "def c(xs, ys): return {*xs, *ys}\n"
+        )
+        assert_contains(out, "return {*xs}", "return {0, *xs, 99}", "return {*xs, *ys}")
+        self.assertNotIn("_res", out)
+
+
 class TestVariableAnnotations(unittest.TestCase):
     """Annotations in class and module bodies stay annotations (#173)."""
 
