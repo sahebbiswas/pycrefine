@@ -4708,10 +4708,13 @@ class DecompilerGeneric(DecompilerBase):
             if x.opname == "FOR_ITER":
                 target = self._get_jump_target(x)
                 ends.add(target)
-                # a `break` jumps past the END_FOR the FOR_ITER goes to
-                after_end = next((y.offset for y in self.instructions if y.offset > target), None)
-                if after_end is not None:
-                    ends.add(after_end)
+                # a `break` jumps past the END_FOR the FOR_ITER goes to, and past the
+                # POP_TOP/POP_ITER that follows it on 3.13+
+                for y in self.instructions:
+                    if y.offset > target:
+                        ends.add(y.offset)
+                        if y.opname not in ("POP_TOP", "POP_ITER"):
+                            break
         for body_start, guard in self.prescan.while_header_targets.items():
             ends.add(self._loop_end_after(body_start))
             guard_ins = next((x for x in self.instructions if x.offset == guard), None)
@@ -5419,6 +5422,21 @@ class DecompilerGeneric(DecompilerBase):
         k = self._else_start(tail, before, handler)
         if k is None:
             return None
+        end = self._else_clause_end(tail, k, body_end, handler, rejoin)
+        if end == k:
+            return None                # nothing but the code after the try
+        after = tail[end].offset if end < len(tail) else handler
+        start = tail[k].offset
+        after = self._cap_else_region(start, after, body_start)
+        return (start, after) if after is not None and after > start else None
+
+    def _else_clause_end(self, tail: List[BytecodeInstruction], k: int, body_end: int, handler: int,
+                         rejoin: Optional[int]) -> int:
+        """Index in *tail* just past the else clause that starts at index *k*."""
+        lines = self._line_numbers()
+        handler_lines = {ins.starts_line for n, ins in enumerate(self.instructions)
+                         if ins.offset >= handler and ins.starts_line is not None
+                         and not self._is_implicit_return_at(n)}
         end = k
         while end < len(tail):
             ins = tail[end]
@@ -5434,16 +5452,8 @@ class DecompilerGeneric(DecompilerBase):
                 break
             end += 1
         if end == k:
-            return None                # nothing but the code after the try
-        if end + 1 < len(tail) and "JUMP" in tail[end].opname \
-                and self._is_loop_head_jump(tail[end], tail[k].offset) \
-                and ((rejoin is not None and tail[end].offset < rejoin)
-                     or (rejoin is None and tail[end + 1].opname not in ("END_FOR", "RETURN_VALUE", "RETURN_CONST"))
-                     or (tail[end].starts_line is not None
-                         and tail[end].starts_line > lines[tail[end - 1].offset]
-                         and tail[end].starts_line not in handler_lines)):
-            # the clause ends in `continue`: the jump is part of it, unlike the loop's own
-            # back-edge after the code that follows the try (same line as that code, or the loop's)
+            return end                  # nothing but the code after the try
+        if self._clause_ends_in_continue(tail, k, end, rejoin, handler_lines):
             end += 1
         if rejoin is None:
             # no rejoin: the normal path ends in its own copy of the code after the try, which goes with the clause
@@ -5455,13 +5465,35 @@ class DecompilerGeneric(DecompilerBase):
                     break
         while end > k and tail[end - 1].opname in _FILLER_OPS:
             end -= 1
-        after = tail[end].offset if end < len(tail) else handler
-        start = tail[k].offset
-        # Code a jump from before the try goes to (a loop's exit, the end of an enclosing `if`)
-        # is shared, not part of the clause: the clause ends where that code starts. A jump
-        # from inside the body into the clause means the tail is still the body's, and a jump
-        # from before the try to the clause's very start makes it shared entry code: no else.
-        for ins in instrs:
+        return end
+
+    def _clause_ends_in_continue(self, tail: List[BytecodeInstruction], k: int, end: int,
+                                 rejoin: Optional[int], handler_lines: set) -> bool:
+        """
+        True if the jump at *tail[end]* is the clause's own trailing `continue`, part of the clause,
+        unlike the loop's own back-edge after the code that follows the try (same line as that
+        code, or the loop's). Code after the try past the jump, or a line of the jump's own
+        between the clause and the handlers, tells them apart.
+        """
+        if end + 1 >= len(tail) or not self._is_loop_head_jump(tail[end], tail[k].offset):
+            return False
+        if rejoin is not None:
+            return tail[end].offset < rejoin
+        if tail[end + 1].opname not in ("END_FOR", "RETURN_VALUE", "RETURN_CONST"):
+            return True
+        line = tail[end].starts_line
+        return line is not None and line > self._line_numbers()[tail[end - 1].offset] and line not in handler_lines
+
+    def _cap_else_region(self, start: int, after: int, body_start: int) -> Optional[int]:
+        """
+        The end of the else clause at *start*, capped where shared code begins, or None.
+
+        Code a jump from before the try goes to (a loop's exit, the end of an enclosing `if`)
+        is shared, not part of the clause: the clause ends where that code starts. A jump
+        from inside the body into the clause means the tail is still the body's, and a jump
+        from before the try to the clause's very start makes it shared entry code: no else.
+        """
+        for ins in self.instructions:
             if ins.offset >= start or ("JUMP" not in ins.opname and ins.opname != "FOR_ITER"):
                 continue
             target = self._get_jump_target(ins)
@@ -5473,9 +5505,7 @@ class DecompilerGeneric(DecompilerBase):
                 after = min(after, target)
             elif target > start:
                 return None
-        if after <= start:
-            return None
-        return start, after
+        return after
 
     def _mark_nested_tries(self, sub: Any, handler_instrs: list) -> None:
         """Tell the sub-decompiler of an except clause where the try statements written inside it start (3.12+)."""
@@ -6142,20 +6172,13 @@ class DecompilerGeneric(DecompilerBase):
         """
         instrs = self.instructions
         start = next((n for n, ins in enumerate(instrs) if ins.offset == handler), None)
-        if start is None:
-            return False
-        reraise = self._handlers_end_index(start)
+        reraise = self._handlers_end_index(start) if start is not None else None
         if reraise is None or reraise == start:
             return False
         if any(ins.opname.startswith("JUMP_FORWARD") or ins.opname == "JUMP_ABSOLUTE" for ins in instrs[start:reraise]):
             return False
-        if body_end is not None and any(
-                "JUMP" in ins.opname and isinstance(self._get_jump_target(ins), int)
-                and body_end <= self._get_jump_target(ins) < handler
-                and self._get_jump_target(ins) not in self._loop_ends()
-                for ins in instrs[start:reraise]):
-            return False                # a clause jumps back to the code after the try: it rejoins
-                                        # (a jump to a loop's end is a `break`, not a rejoin)
+        if body_end is not None and self._handler_rejoins(start, reraise, body_end, handler):
+            return False
         last = reraise - 1
         if last >= start + 3 and self._is_name_cleanup_reraise(last):
             last -= 4       # (the clean-up that `except E as e` adds, for an exception raised in the clause)
@@ -6167,6 +6190,17 @@ class DecompilerGeneric(DecompilerBase):
             # body does not fall into that end, so the clause cannot be a copy of it)
             return body_end is not None and not self._falls_into_function_end(body_end)
         return end.opname in ("RETURN_VALUE", "JUMP_BACKWARD")
+
+    def _handler_rejoins(self, start: int, reraise: int, body_end: int, handler: int) -> bool:
+        """
+        True if a clause jumps back to the code after the try: it rejoins the normal path
+        (a jump to a loop's end is a `break`, not a rejoin).
+        """
+        loop_ends = self._loop_ends()
+        return any("JUMP" in ins.opname and isinstance(self._get_jump_target(ins), int)
+                   and body_end <= self._get_jump_target(ins) < handler
+                   and self._get_jump_target(ins) not in loop_ends
+                   for ins in self.instructions[start:reraise])
 
     def _is_name_cleanup_reraise(self, k: int) -> bool:
         """True if the instructions ending at index *k* are `e = None; del e; raise` (the clean-up of `except E as e`)."""
