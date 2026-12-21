@@ -1,4 +1,5 @@
 import ast
+import math
 import sys
 import unittest
 
@@ -980,10 +981,10 @@ class TestDeterministicConstants(unittest.TestCase):
     def test_nan_and_infinity_do_not_break_sorting(self):
         from pycrefine import _const_repr
         out = _const_repr(frozenset({float("nan"), float("inf"), float("-inf"), 0.0, 1}))
-        self.assertEqual(out, "frozenset({-inf, 0.0, 1, inf, nan})")
+        self.assertEqual(out, "frozenset({-1e400, 0.0, 1, 1e400, float('nan')})")
         # an int too large for a float must not trip the NaN check
         self.assertEqual(
-            _const_repr(frozenset({float("inf"), 10 ** 400, 1})), f"frozenset({{1, {10 ** 400}, inf}})")
+            _const_repr(frozenset({float("inf"), 10 ** 400, 1})), f"frozenset({{1, {10 ** 400}, 1e400}})")
 
     def test_equal_numbers_that_render_differently_have_one_order(self):
         # (1, nan) and (1.0, nan) can both be members of one set, compare equal by
@@ -993,7 +994,28 @@ class TestDeterministicConstants(unittest.TestCase):
         pair = [(1, nan_a), (1.0, nan_b)]
         self.assertNotEqual(_const_sort_key(pair[0]), _const_sort_key(pair[1]))
         self.assertEqual(sorted(pair, key=_const_sort_key), sorted(reversed(pair), key=_const_sort_key))
-        self.assertEqual(_const_repr(frozenset(pair)), "frozenset({(1, nan), (1.0, nan)})")
+        self.assertEqual(_const_repr(frozenset(pair)), "frozenset({(1, float('nan')), (1.0, float('nan'))})")
+
+    def test_opposite_sign_nans_have_one_order(self):
+        # +nan and -nan render differently but repr() hides the sign, so the sort
+        # key must carry it (for float, tuple and complex constants alike) or a
+        # set holding both orders by set iteration order.
+        from pycrefine.instructions import _const_repr, _const_sort_key
+        pos, neg = float("nan"), math.copysign(float("nan"), -1.0)
+        pairs = [
+            ([pos, neg], "frozenset({float('-nan'), float('nan')})"),
+            ([(1, pos), (1, neg)], "frozenset({(1, float('-nan')), (1, float('nan'))})"),
+            ([complex(pos, 1.0), complex(neg, 1.0)],
+             "frozenset({complex(float('-nan'), 1.0), complex(float('nan'), 1.0)})"),
+            ([complex(1.0, pos), complex(1.0, neg)],
+             "frozenset({complex(1.0, float('-nan')), complex(1.0, float('nan'))})"),
+        ]
+        for pair, expected in pairs:
+            with self.subTest(expected=expected):
+                self.assertNotEqual(_const_sort_key(pair[0]), _const_sort_key(pair[1]))
+                self.assertEqual(sorted(pair, key=_const_sort_key),
+                                 sorted(reversed(pair), key=_const_sort_key))
+                self.assertEqual(_const_repr(frozenset(pair)), expected)
 
     def test_sets_nested_in_tuples_and_sets(self):
         from pycrefine import _const_repr
@@ -1003,10 +1025,10 @@ class TestDeterministicConstants(unittest.TestCase):
         self.assertEqual(
             _const_repr(outer), "frozenset({frozenset({'a'}), frozenset({'a', 'b'}), frozenset({'c', 'd'})})")
 
-    def test_everything_but_sets_is_spelled_exactly_like_repr(self):
+    def test_finite_constants_are_spelled_exactly_like_repr(self):
         from pycrefine import _const_repr
         values = [
-            None, True, False, 0, -7, 2 ** 70, 1.5, float("inf"), 3j, "a'b\"c", "line\nbreak", b"\x00\xff", "",
+            None, True, False, 0, -7, 2 ** 70, 1.5, 3j, "a'b\"c", "line\nbreak", b"\x00\xff", "",
             (), (1,), (1, 2), ((), (1,)), ("a", ("b", (None, True))), Ellipsis, slice(1, 2),
         ]
         for value in values:
