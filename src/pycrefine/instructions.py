@@ -48,13 +48,19 @@ def _const_sort_key(value: Any) -> Tuple[Any, ...]:
         is_nan = isinstance(value, float) and math.isnan(value)
         # Equal numbers can still render differently (1 and 1.0 inside tuples), so the
         # repr breaks the tie and keeps the order independent of set iteration order.
-        rank, payload = 2, ((1, repr(value)) if is_nan else (0, value, repr(value)))
+        # NaN needs its sign carried separately: repr() hides it, so opposite-sign
+        # NaNs would otherwise collide and order by set iteration.
+        rank, payload = 2, ((1, math.copysign(1.0, value), repr(value)) if is_nan
+                            else (0, value, repr(value)))
     elif isinstance(value, str):
         rank, payload = 3, value
     elif isinstance(value, bytes):
         rank, payload = 4, value
     elif isinstance(value, complex):
-        rank, payload = 5, repr(value)
+        # As with float NaN, repr() hides the sign of a NaN component.
+        rank, payload = 5, (repr(value),
+                            math.copysign(1.0, value.real) if math.isnan(value.real) else 0.0,
+                            math.copysign(1.0, value.imag) if math.isnan(value.imag) else 0.0)
     elif isinstance(value, tuple):
         rank, payload = 6, tuple(_const_sort_key(v) for v in value)
     elif isinstance(value, (frozenset, set)):

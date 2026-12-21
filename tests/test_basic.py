@@ -1,4 +1,5 @@
 import ast
+import math
 import sys
 import unittest
 
@@ -994,6 +995,27 @@ class TestDeterministicConstants(unittest.TestCase):
         self.assertNotEqual(_const_sort_key(pair[0]), _const_sort_key(pair[1]))
         self.assertEqual(sorted(pair, key=_const_sort_key), sorted(reversed(pair), key=_const_sort_key))
         self.assertEqual(_const_repr(frozenset(pair)), "frozenset({(1, float('nan')), (1.0, float('nan'))})")
+
+    def test_opposite_sign_nans_have_one_order(self):
+        # +nan and -nan render differently but repr() hides the sign, so the sort
+        # key must carry it (for float, tuple and complex constants alike) or a
+        # set holding both orders by set iteration order.
+        from pycrefine.instructions import _const_repr, _const_sort_key
+        pos, neg = float("nan"), math.copysign(float("nan"), -1.0)
+        pairs = [
+            ([pos, neg], "frozenset({float('-nan'), float('nan')})"),
+            ([(1, pos), (1, neg)], "frozenset({(1, float('-nan')), (1, float('nan'))})"),
+            ([complex(pos, 1.0), complex(neg, 1.0)],
+             "frozenset({complex(float('-nan'), 1.0), complex(float('nan'), 1.0)})"),
+            ([complex(1.0, pos), complex(1.0, neg)],
+             "frozenset({complex(1.0, float('-nan')), complex(1.0, float('nan'))})"),
+        ]
+        for pair, expected in pairs:
+            with self.subTest(expected=expected):
+                self.assertNotEqual(_const_sort_key(pair[0]), _const_sort_key(pair[1]))
+                self.assertEqual(sorted(pair, key=_const_sort_key),
+                                 sorted(reversed(pair), key=_const_sort_key))
+                self.assertEqual(_const_repr(frozenset(pair)), expected)
 
     def test_sets_nested_in_tuples_and_sets(self):
         from pycrefine import _const_repr

@@ -33,11 +33,19 @@ class TestNonfiniteConstants(unittest.TestCase):
         self.assertEqual(f(), (1, -math.inf))
 
     def test_nan(self):
-        out, f = self.assert_rebuilt("def f():\n    return 1e308 * 10 - 1e308 * 10\n")
-        # CPython folds inf - inf to a negative NaN; the sign must survive.
-        self.assertIn("float('-nan')", out)
+        source = "def f():\n    return 1e308 * 10 - 1e308 * 10\n"
+        # The sign CPython folds inf - inf to is host-dependent, so derive the
+        # expectation from this host's folded constant; whatever sign it has,
+        # the spelling must preserve it.
+        code = compile(source, "<t>", "exec")
+        func = next(c for c in code.co_consts if hasattr(c, "co_consts"))
+        folded = [c for c in func.co_consts if isinstance(c, float) and math.isnan(c)]
+        self.assertEqual(len(folded), 1)
+        sign = math.copysign(1.0, folded[0])
+        out, f = self.assert_rebuilt(source)
+        self.assertIn("float('-nan')" if sign < 0 else "float('nan')", out)
         self.assertTrue(math.isnan(f()))
-        self.assertEqual(math.copysign(1.0, f()), -1.0)
+        self.assertEqual(math.copysign(1.0, f()), sign)
 
     def test_negative_nan_sign_preserved(self):
         # Both NaN signs must survive rendering (folding produces -nan; a
