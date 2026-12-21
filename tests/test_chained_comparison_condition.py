@@ -5,6 +5,7 @@ follows it (or is copied there when it is a short `return`). The `POP_TOP` was w
 and the `if` bodies, `elif` chain and `return` copies came out nested, duplicated or inverted.
 """
 import ast
+import copy
 import itertools
 import unittest
 
@@ -24,7 +25,7 @@ class TestChainedComparisonCondition(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _namespace(source)[name], _namespace(out)[name]
         for args in itertools.product(values, repeat=arity):
-            self.assertEqual(rebuilt(*args), original(*args), f"{name}{args}\n{out}")
+            self.assertEqual(rebuilt(*copy.deepcopy(args)), original(*copy.deepcopy(args)), f"{name}{args}\n{out}")
         return out
 
     def test_elif_chain_after_a_chained_condition(self):

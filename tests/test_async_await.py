@@ -7,6 +7,7 @@ JUMP_BACKWARD_NO_INTERRUPT [END_SEND] on 3.11 and later).
 """
 import ast
 import asyncio
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -57,7 +58,7 @@ class TestAsyncAwait(unittest.TestCase):
         original, rebuilt = _namespace(source), _namespace(out)
         check = _collect if generator else _outcome
         for args in calls:
-            self.assertEqual(check(rebuilt[name], args), check(original[name], args), f"{args}\n{out}")
+            self.assertEqual(check(rebuilt[name], copy.deepcopy(args)), check(original[name], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
     def test_await_as_statement_and_value(self):

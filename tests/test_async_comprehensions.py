@@ -5,6 +5,7 @@ async iterator and awaits; from 3.12 it is inlined, with the awaiting `async for
 comprehension it is written like, and nothing in the source awaits it.
 """
 import ast
+import copy
 import sys
 import unittest
 
@@ -21,7 +22,7 @@ class _Base(unittest.TestCase):
         original, rebuilt = _namespace(source), _namespace(out)
         check = _collect if generator else _outcome
         for args in calls:
-            self.assertEqual(check(rebuilt[name], args), check(original[name], args), f"{args}\n{out}")
+            self.assertEqual(check(rebuilt[name], copy.deepcopy(args)), check(original[name], copy.deepcopy(args)), f"{args}\n{out}")
         return out
 
 

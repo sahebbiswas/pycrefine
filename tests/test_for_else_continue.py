@@ -4,6 +4,7 @@ On 3.9 and 3.11 the jump back to the enclosing loop's head was the only one, so 
 and the clause came out as `pass`: the code after the inner loop ran when the loop had not hit a `break`.
 """
 import ast
+import copy
 import unittest
 
 from .test_helpers import decompile
@@ -22,7 +23,7 @@ class TestForElseContinue(unittest.TestCase):
         ast.parse(out)
         original, rebuilt = _function(source), _function(out)
         for case in cases:
-            self.assertEqual(rebuilt(case), original(case), f"{case!r}\n{out}")
+            self.assertEqual(rebuilt(copy.deepcopy(case)), original(copy.deepcopy(case)), f"{case!r}\n{out}")
         return out
 
     def test_the_whole_else_is_continue(self):
