@@ -1,3 +1,5 @@
+import ast
+import copy
 import unittest
 import pycrefine
 
@@ -65,3 +67,78 @@ class TestLambdaDecompilation(unittest.TestCase):
         self.assertNotIn("def <lambda>", out)
         self.assertNotIn("('func'", out)
         self.assertIn("(lambda x: x + 1)", out)
+
+
+class TestLambdaConditionalBody(unittest.TestCase):
+    """A conditional expression as a lambda body (#386).
+
+    The body decompiles as an if/return chain; splicing the first return into
+    the lambda left the rest stranded as statements (invalid syntax), and an
+    ``else None`` arm was dropped outright (silently wrong).
+    """
+
+    def assert_same(self, src, *argsets):
+        out = decompile(src)
+        ast.parse(out)
+        original, rebuilt = {}, {}
+        exec(compile(src, "<t>", "exec"), original)  # pylint: disable=exec-used
+        exec(compile(out, "<t>", "exec"), rebuilt)  # pylint: disable=exec-used
+        for args in argsets:
+            self.assertEqual(rebuilt["f"](*copy.deepcopy(args)),
+                             original["f"](*copy.deepcopy(args)), out)
+        return out
+
+    def test_conditional_body(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v: 'a' if v else 'b'\n"
+               "    return g(x)\n")
+        out = self.assert_same(src, (1, []), (0, []))
+        self.assertIn("'a' if v else 'b'", out)  # parenthesised except on 3.11
+
+    def test_conditional_sorted_key(self):
+        src = ("def f(x, log):\n"
+               "    return sorted(x, key=lambda v: -v if v % 2 else v)\n")
+        self.assert_same(src, ([3, 2, 5, 4], []), ([], []))
+
+    def test_chained_conditional_body(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v: 'a' if v else 'b' if v > 1 else 'c'\n"
+               "    return g(x)\n")
+        self.assert_same(src, (1, []), (2, []), (0, []))
+
+    def test_parenthesised_conditional_arm(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v: ('a' if v else 'b') if v > 1 else 'c'\n"
+               "    return g(x)\n")
+        self.assert_same(src, (2, []), (1, []), (0, []))
+
+    def test_conditional_inside_larger_expression(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v: ('a' if v else 'bb') + '!'\n"
+               "    h = lambda v: len('a' if v else 'bb')\n"
+               "    return g(x), h(x)\n")
+        self.assert_same(src, (1, []), (0, []))
+
+    def test_else_none_arm_is_kept(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v: v[0] if v else None\n"
+               "    return g(x)\n")
+        out = self.assert_same(src, ([7], []), ([], []))
+        self.assertIn("else None", out)
+
+    def test_none_arm_and_default_parameter(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v=1: None if v else 'b'\n"
+               "    return g(x), g()\n")
+        self.assert_same(src, (1, []), (0, []))
+
+    def test_immediately_called_conditional_lambda(self):
+        src = ("def f(x, log):\n"
+               "    return (lambda v: 'a' if v else 'b')(x)\n")
+        self.assert_same(src, (1, []), (0, []))
+
+    def test_lambda_arm_stays_parenthesised(self):
+        src = ("def f(x, log):\n"
+               "    g = lambda v: (lambda: 1) if v else (lambda: 2)\n"
+               "    return g(x)()\n")
+        self.assert_same(src, (1, []), (0, []))

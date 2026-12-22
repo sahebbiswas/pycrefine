@@ -349,6 +349,64 @@ def _render_comprehension(body_text: str, args: List[str], wrapper: Tuple[str, s
     return collector.render(wrapper)
 
 
+def _lambda_arm_text(source: str, node: ast.expr) -> Optional[str]:
+    """Source text of one arm/test of a rebuilt conditional expression, parenthesised when
+    the node's own precedence would let the surrounding ``if``/``else`` capture part of it
+    (a lambda arm, a nested conditional, a walrus or a yield)."""
+    text = ast.get_source_segment(source, node)
+    if text is None:
+        return None
+    if isinstance(node, (ast.Lambda, ast.IfExp, ast.NamedExpr, ast.Yield, ast.YieldFrom)):
+        if not text.startswith("("):
+            text = f"({text})"
+    return text
+
+
+def _if_return_expression(source: str, stmts: List[ast.stmt]) -> Optional[str]:
+    """The conditional expression an ``if``/``return`` statement chain computes, or None.
+
+    A lambda body is one expression, but a conditional in it decompiles as statements:
+    ``if v: return 'a'`` then ``return 'b'`` (the final return omitted when it is the
+    implicit ``return None``).  Each arm may itself be such a chain, which is how a
+    parenthesised conditional arm comes back.
+    """
+    if len(stmts) == 1 and isinstance(stmts[0], ast.Return):
+        value = stmts[0].value
+        return "None" if value is None else _lambda_arm_text(source, value)
+    if not stmts or not isinstance(stmts[0], ast.If):
+        return None
+    head, rest = stmts[0], stmts[1:]
+    then = _if_return_expression(source, head.body)
+    if then is None or (head.orelse and rest):
+        return None
+    if head.orelse:
+        otherwise = _if_return_expression(source, head.orelse)
+    elif rest:
+        otherwise = _if_return_expression(source, rest)
+    else:
+        otherwise = "None"  # the implicit return the decompiler left out
+    test = _lambda_arm_text(source, head.test)
+    if otherwise is None or test is None:
+        return None
+    return f"({then} if {test} else {otherwise})"
+
+
+def _lambda_conditional_expression(body_text: str) -> Optional[str]:
+    """The conditional expression a decompiled lambda body computes, or None when the body
+    is a plain ``return`` (the caller's existing path) or not an if/return chain."""
+    source = re.sub(r"def\s+<lambda>", "def _lambda_", body_text, count=1)
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        return None
+    if len(module.body) != 1 or not isinstance(module.body[0], ast.FunctionDef):
+        return None
+    stmts = module.body[0].body
+    if len(stmts) == 1 and isinstance(stmts[0], ast.Return):
+        return None
+    return _if_return_expression(source, stmts)
+
+
 def _render_func_tuple(body_text: str, args: List[str]) -> str:
     """
     Convert a raw ('func', body_text) decompiler tuple into a clean Python
@@ -386,14 +444,19 @@ def _render_func_tuple(body_text: str, args: List[str]) -> str:
         # Extract params from 'def <lambda>(params):'
         # (a default value can run over several lines, so the parameters end at the first `):` that
         # is followed by the body)
-        m = re.match(r"^[ \t]*def\s+<lambda>\s*\((.*?)\):[ \t]*\n[ \t]*return\b", body_text.lstrip("\n"), flags=re.DOTALL)
+        m = re.match(r"^[ \t]*def\s+<lambda>\s*\((.*?)\):[ \t]*\n[ \t]*(?:return|if)\b", body_text.lstrip("\n"), flags=re.DOTALL)
         if m is None:
             m = re.match(r"^[ \t]*def\s+<lambda>\s*\((.*)\):\s*$", lines[0])
         params = m.group(1).strip() if m else ""
-        # Find return expression reliably without truncating multiline strings
-        m_ret = re.search(r"^[ \t]*return\s+(.*)", body_text, flags=re.MULTILINE | re.DOTALL)
-        if m_ret:
-            ret_expr = m_ret.group(1)
+        # A conditional body decompiles as an if/return chain; fold it back into the
+        # conditional expression, since splicing the first return in verbatim (below)
+        # would leave the remaining statements stranded inside the lambda.
+        ret_expr = _lambda_conditional_expression(body_text)
+        if ret_expr is None:
+            # Find return expression reliably without truncating multiline strings
+            m_ret = re.search(r"^[ \t]*return\s+(.*)", body_text, flags=re.MULTILINE | re.DOTALL)
+            ret_expr = m_ret.group(1) if m_ret else None
+        if ret_expr is not None:
             # if ret_expr was wrapped in parentheses by earlier processing, we can optionally strip outer parens
             # but usually it's fine. Wait, `body_text.strip()` or `ret_expr.rstrip()` is needed.
             ret_expr = ret_expr.rstrip()
