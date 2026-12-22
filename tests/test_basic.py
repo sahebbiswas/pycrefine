@@ -683,6 +683,39 @@ class TestStarredSetDisplay(unittest.TestCase):
         out = decompile("def f(a): return {a, *(-1, +2.5)}\n")
         self.assertIn("return {a, -1, 2.5}", out)
 
+    def test_nested_unhashable_display_stays_starred(self):
+        # Building {[]} raises TypeError; folding it into the display
+        # ({A(), {[]}}) would raise before A is hashed, changing which
+        # exception wins. Only tuples recurse as literal items.
+        import copy
+
+        src = (
+            "def f(log):\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            log.append('hash')\n"
+            "            raise ValueError('hash first')\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    return {A(), *({[]},)}\n"
+        )
+        out = decompile(src)
+        self.assertIn("*({[]},)", out)
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            log = copy.deepcopy([])
+            with self.assertRaises(ValueError, msg=f"decompiled to:\n{out}"):
+                ns["f"](log)
+            self.assertEqual(log, ["hash"], f"decompiled to:\n{out}")
+        # A trailing nested display keeps the boundary too, and a nested
+        # tuple of literals still folds.
+        out = decompile(
+            "def a(a): return {a, *(), {[]}}\n"
+            "def b(a): return {a, *((1, 2), -1)}\n"
+        )
+        assert_contains(out, "return {*{a}, {[]}}", "return {a, (1, 2), -1}")
+
     def test_cr_in_string_inside_merged_display(self):
         # _format_val emits a string holding CR and LF as a triple-quoted
         # literal; the AST counts the lone CR as a line break, so extracting

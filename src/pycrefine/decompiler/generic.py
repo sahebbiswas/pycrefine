@@ -10433,7 +10433,11 @@ class DecompilerGeneric(DecompilerBase):
             # Only a numeric constant: -'x' raises, and folding it into the
             # display would raise before the earlier items are hashed.
             return True
-        if isinstance(child, (ast.Tuple, ast.List, ast.Set)):
+        if isinstance(child, ast.Tuple):
+            # Only a tuple: a nested list or set display is unhashable, and
+            # building a set display hashes (or raises on) its items, so
+            # folding one in would do that before the earlier items are
+            # hashed ({a, *({[]},)} must not become {a, {[]}}).
             return all(cls._is_literal_item(elt) for elt in child.elts)
         return False
 
