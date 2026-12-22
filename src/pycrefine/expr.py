@@ -122,6 +122,18 @@ class _UnpackAccessor(str):
     """
 
 
+class _ConstantFrozenset(str):
+    """A frozenset code-object constant, as its rendered ``frozenset({...})`` text.
+
+    The compiler folds a constant set display into ``BUILD_SET 0``,
+    ``LOAD_CONST frozenset(...)``, ``SET_UPDATE``, so the set update that
+    follows may fold the items back into the display. An actual
+    ``frozenset(...)`` call renders as the same text, though, and folding
+    that would discard the callee when the name is rebound. The type is the
+    provenance that tells the two apart.
+    """
+
+
 class _MergedDisplay(str):
     """A dict display built by ``{k: v, **d}`` (``DICT_UPDATE``), as source text.
 
@@ -129,6 +141,17 @@ class _MergedDisplay(str):
     arguments: the display silently lets a later entry replace an earlier one, while a call
     with a repeated keyword raises ``TypeError``. The type lets the merge that follows keep
     the display as ``**{...}`` rather than spread its entries into the call.
+    """
+
+
+class _HashedSetDisplay(str):
+    """A set display whose leading items the original already hashed, as source text.
+
+    ``{a, *(), b()}`` hashes ``a`` in its initial ``BUILD_SET``, before ``b()`` is
+    evaluated. When the starred operand folds away (an empty or literal display), the
+    display left on the stack is just ``{a}``, and appending a trailing item to its
+    text would give ``{a, b()}``, which evaluates ``b()`` before hashing ``a``. The
+    type lets the ``SET_ADD`` that follows keep the boundary as ``{*{a}, b()}``.
     """
 
 

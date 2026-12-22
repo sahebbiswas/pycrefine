@@ -547,6 +547,241 @@ class TestStarredTupleDisplay(unittest.TestCase):
         self.assertNotIn("_res", out)
 
 
+class TestStarredSetDisplay(unittest.TestCase):
+    """A set display with a starred item keeps the set construction (#387)."""
+
+    CASES = (
+        ("def f(xs): return {*xs}", [([1, 2, 2],), ([],), ("ab",)]),
+        ("def f(xs): return {0, *xs, 99}", [([1, 2],), ([],)]),
+        ("def f(xs, ys): return {*xs, *ys}", [([1], [2, 2]), ([], [])]),
+        ("def f(xs): return {*xs, 99}", [([1],)]),
+        ("def f(): return {*(1, 2)}", [()]),
+        ("def f(): return {*[1, 2]}", [()]),
+        ("def f(xs): return {*(x * 2 for x in xs)}", [([1, 2],)]),
+        ("def f(xs): return {*xs} | {9}", [([1],)]),
+        # The empty set must not look up the name set, and an actual
+        # frozenset(...) call must not fold like a constant frozenset.
+        ("def f(set): return {*()}", [(lambda: [7],)]),
+        ("def f(frozenset): return {*frozenset()}", [(lambda: [1, 2],)]),
+        ("def f(frozenset): return {*frozenset({1, 2})}", [(lambda s: [9],)]),
+        ("def f(frozenset): return {*frozenset([1, 2])}", [(lambda s: [9],)]),
+        ("def f(a, b): return {*[a, *b()]}", [(1, lambda: [2])]),
+    )
+
+    def test_same_behavior(self):
+        import copy
+
+        for src, argsets in self.CASES:
+            out = decompile(src)
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                self.assertEqual(results[0], results[1], f"{src} decompiled to:\n{out}")
+                self.assertIsInstance(results[1], set, f"{src} decompiled to:\n{out}")
+
+    def test_source_keeps_the_displays(self):
+        out = decompile(
+            "def a(xs): return {*xs}\n"
+            "def b(xs): return {0, *xs, 99}\n"
+            "def c(xs, ys): return {*xs, *ys}\n"
+            "def d(set): return len({*()})\n"
+            "def e(a, b): return {*[a, *b()]}\n"
+        )
+        assert_contains(out, "return {*xs}", "return {0, *xs, 99}", "return {*xs, *ys}",
+                        "return len({*()})", "return {*[a, *b()]}")
+        self.assertNotIn("_res", out)
+
+    def test_leading_set_keeps_construction_boundary(self):
+        # a is hashed by the initial BUILD_SET, before b() is evaluated, so
+        # folding the empty starred operand away must not merge b() into the
+        # display text ({a, b()} would call b() first and succeed).
+        src = (
+            "def f():\n"
+            "    state = {'ok': False}\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            if not state['ok']:\n"
+            "                raise ValueError('not yet')\n"
+            "            return 1\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    a = A()\n"
+            "    def b():\n"
+            "        state['ok'] = True\n"
+            "        return 3\n"
+            "    return len({a, *(), b()})\n"
+        )
+        out = decompile(src)
+        self.assertIn("{*{a}, b()}", out)
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            with self.assertRaises(ValueError, msg=f"decompiled to:\n{out}"):
+                ns["f"]()
+        # A folded literal operand erases the same boundary; a literal
+        # trailing item and a starred operand keep their plain shapes.
+        out = decompile(
+            "def a(a, b): return {a, *(1, 2), b()}\n"
+            "def b(a): return {a, *(), 99}\n"
+            "def c(a, xs, b): return {a, *xs, b()}\n"
+            "def d(xs): return {0, *xs, 99}\n"
+        )
+        assert_contains(out, "return {*{a, 1, 2}, b()}", "return {a, 99}",
+                        "return {a, *xs, b()}", "return {0, *xs, 99}")
+
+    def test_marked_display_in_assignments(self):
+        # The _HashedSetDisplay marker is a completed display once no
+        # trailing item follows; assignment handling must treat it as an
+        # ordinary expression, or a chained store builds the set twice,
+        # a walrus loses single evaluation, and a tuple assignment loses
+        # the previous value of a target it also reads.
+        import copy
+
+        cases = (
+            ("def f(a):\n    x = y = {a, *()}\n    return x is y, len(x)\n",
+             [(1,), ("s",)], "x = y = {a}"),
+            ("def f(a): return (x := {a, *()}) is x\n",
+             [(1,)], "(x := {a}) is x"),
+            ("def f(b, c):\n    a, b = b, {c, *()}\n    return a, b\n",
+             [("old", 1)], "a, b = b, {c}"),
+        )
+        for src, argsets, shape in cases:
+            out = decompile(src)
+            self.assertIn(shape, out, f"{src} decompiled to:\n{out}")
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                self.assertEqual(results[0], results[1],
+                                 f"{src} decompiled to:\n{out}")
+
+    def test_unary_non_numeric_stays_starred(self):
+        # -'x' raises; folding it into the display would raise before the
+        # earlier item is hashed, changing which exception wins.
+        src = (
+            "def f():\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            raise ValueError('hash first')\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    return {A(), *(-'x',)}\n"
+        )
+        out = decompile(src)
+        self.assertIn("*((-'x'),)", out)
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            with self.assertRaises(ValueError, msg=f"decompiled to:\n{out}"):
+                ns["f"]()
+        # Numeric unary literals still fold.
+        out = decompile("def f(a): return {a, *(-1, +2.5)}\n")
+        self.assertIn("return {a, -1, 2.5}", out)
+
+    def test_nested_unhashable_display_stays_starred(self):
+        # Building {[]} raises TypeError; folding it into the display
+        # ({A(), {[]}}) would raise before A is hashed, changing which
+        # exception wins. Only tuples recurse as literal items.
+        import copy
+
+        src = (
+            "def f(log):\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            log.append('hash')\n"
+            "            raise ValueError('hash first')\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    return {A(), *({[]},)}\n"
+        )
+        out = decompile(src)
+        self.assertIn("*({[]},)", out)
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            log = copy.deepcopy([])
+            with self.assertRaises(ValueError, msg=f"decompiled to:\n{out}"):
+                ns["f"](log)
+            self.assertEqual(log, ["hash"], f"decompiled to:\n{out}")
+        # A trailing nested display keeps the boundary too, and a nested
+        # tuple of literals still folds.
+        out = decompile(
+            "def a(a): return {a, *(), {[]}}\n"
+            "def b(a): return {a, *((1, 2), -1)}\n"
+        )
+        assert_contains(out, "return {*{a}, {[]}}", "return {a, (1, 2), -1}")
+
+    def test_cr_in_string_inside_merged_display(self):
+        # _format_val emits a string holding CR and LF as a triple-quoted
+        # literal; the AST counts the lone CR as a line break, so extracting
+        # the items after it must split lines on Python's newline rules.
+        import copy
+
+        cases = (
+            ("def f(xs): return [\"a\\rb\\nc\", 7, *xs]", [([8],), ([],)]),
+            ("def f(xs): return [\"a\\r\\nb\", 7, *xs]", [([8],)]),
+            ("def f(d): return {\"a\\rb\\nc\": 7, **d}", [({"x": 1},)]),
+            ("def f(xs): return {\"a\\rb\\nc\", 7, *xs}", [([8],)]),
+        )
+        for src, argsets in cases:
+            out = decompile(src)
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                # A literal CR in the triple-quoted output reads back as LF
+                # (source newline translation, as on main); what this pins is
+                # that decompilation completes and the items after the string
+                # are extracted intact.
+                def normalized(value):
+                    if isinstance(value, str):
+                        return value.replace("\r\n", "\n").replace("\r", "\n")
+                    if isinstance(value, list):
+                        return [normalized(item) for item in value]
+                    if isinstance(value, (set, frozenset)):
+                        return {normalized(item) for item in value}
+                    if isinstance(value, dict):
+                        return {normalized(k): normalized(v) for k, v in value.items()}
+                    return value
+
+                self.assertEqual(normalized(results[0]), results[1],
+                                 f"{src} decompiled to:\n{out}")
+
+    def test_nested_starred_keeps_construction_boundary(self):
+        # The list finishes before a is hashed, so b() can enable a.__hash__.
+        # Folding to {a, *b()} would hash a first and raise.
+        src = (
+            "def f():\n"
+            "    state = {'ok': False}\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            if not state['ok']:\n"
+            "                raise ValueError('not yet')\n"
+            "            return 1\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    a = A()\n"
+            "    def b():\n"
+            "        state['ok'] = True\n"
+            "        return [3]\n"
+            "    return len({*[a, *b()]})\n"
+        )
+        out = decompile(src)
+        results = []
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            results.append(ns["f"]())
+        self.assertEqual(results, [2, 2], f"decompiled to:\n{out}")
+
+
 class TestVariableAnnotations(unittest.TestCase):
     """Annotations in class and module bodies stay annotations (#173)."""
 
