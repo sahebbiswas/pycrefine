@@ -632,6 +632,57 @@ class TestStarredSetDisplay(unittest.TestCase):
         assert_contains(out, "return {*{a, 1, 2}, b()}", "return {a, 99}",
                         "return {a, *xs, b()}", "return {0, *xs, 99}")
 
+    def test_marked_display_in_assignments(self):
+        # The _HashedSetDisplay marker is a completed display once no
+        # trailing item follows; assignment handling must treat it as an
+        # ordinary expression, or a chained store builds the set twice,
+        # a walrus loses single evaluation, and a tuple assignment loses
+        # the previous value of a target it also reads.
+        import copy
+
+        cases = (
+            ("def f(a):\n    x = y = {a, *()}\n    return x is y, len(x)\n",
+             [(1,), ("s",)], "x = y = {a}"),
+            ("def f(a): return (x := {a, *()}) is x\n",
+             [(1,)], "(x := {a}) is x"),
+            ("def f(b, c):\n    a, b = b, {c, *()}\n    return a, b\n",
+             [("old", 1)], "a, b = b, {c}"),
+        )
+        for src, argsets, shape in cases:
+            out = decompile(src)
+            self.assertIn(shape, out, f"{src} decompiled to:\n{out}")
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                self.assertEqual(results[0], results[1],
+                                 f"{src} decompiled to:\n{out}")
+
+    def test_unary_non_numeric_stays_starred(self):
+        # -'x' raises; folding it into the display would raise before the
+        # earlier item is hashed, changing which exception wins.
+        src = (
+            "def f():\n"
+            "    class A:\n"
+            "        def __hash__(self):\n"
+            "            raise ValueError('hash first')\n"
+            "        def __eq__(self, other):\n"
+            "            return isinstance(other, A)\n"
+            "    return {A(), *(-'x',)}\n"
+        )
+        out = decompile(src)
+        self.assertIn("*((-'x'),)", out)
+        for code in (src, out):
+            ns = {}
+            exec(code, ns)
+            with self.assertRaises(ValueError, msg=f"decompiled to:\n{out}"):
+                ns["f"]()
+        # Numeric unary literals still fold.
+        out = decompile("def f(a): return {a, *(-1, +2.5)}\n")
+        self.assertIn("return {a, -1, 2.5}", out)
+
     def test_cr_in_string_inside_merged_display(self):
         # _format_val emits a string holding CR and LF as a triple-quoted
         # literal; the AST counts the lone CR as a line break, so extracting
