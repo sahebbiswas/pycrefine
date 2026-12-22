@@ -101,10 +101,54 @@ class TestLambdaConditionalBody(unittest.TestCase):
         self.assert_same(src, ([3, 2, 5, 4], []), ([], []))
 
     def test_chained_conditional_body(self):
+        # Each input selects a different arm, so a fold that drops the nested
+        # conditional ('a' if v < 0 else 'c') fails on v=2.
         src = ("def f(x, log):\n"
-               "    g = lambda v: 'a' if v else 'b' if v > 1 else 'c'\n"
+               "    g = lambda v: 'a' if v < 0 else 'b' if v > 1 else 'c'\n"
                "    return g(x)\n")
-        self.assert_same(src, (1, []), (2, []), (0, []))
+        self.assert_same(src, (-1, []), (2, []), (0, []))
+
+    def test_parenthesised_arm_with_same_else(self):
+        # The shared else tail decompiles as a duplicated return (or a nested
+        # fallthrough) on most versions; the fold must keep it as the else arm
+        # of both conditionals instead of stranding it as statements.
+        src = ("def f(x, log):\n"
+               "    g = lambda a, b: (1 if b else 2) if a else 2\n"
+               "    return g(1, 1), g(1, 0), g(0, 1), g(0, 0)\n")
+        self.assert_same(src, (0, []))
+
+    def test_nested_fallthrough_keeps_enclosing_continuation(self):
+        # Helper-level: this exact statement shape is what a nested conditional
+        # with a shared tail reduces to; the inner missing branch is the
+        # enclosing return, not an implicit None.
+        from pycrefine.instructions import _lambda_conditional_expression  # pylint: disable=import-outside-toplevel
+        body = ("def <lambda>(a, b):\n"
+                "    if a:\n"
+                "        if b:\n"
+                "            return 1\n"
+                "    return 2\n")
+        expr = _lambda_conditional_expression(body)
+        self.assertIsNotNone(expr)
+        for a in (0, 1):
+            for b in (0, 1):
+                self.assertEqual(eval(expr, {"a": a, "b": b}),  # pylint: disable=eval-used
+                                 1 if a and b else 2)
+
+    def test_arm_segment_with_leading_parenthesis_is_wrapped(self):
+        # Helper-level: "(a + b) if t else c" starts with a parenthesis that
+        # groups only the first subexpression; splicing it in unwrapped as an
+        # arm or test would capture part of it (or not parse at all).
+        from pycrefine.instructions import _lambda_arm_text  # pylint: disable=import-outside-toplevel
+        for src in ("return (a + b) if t else c",):
+            node = ast.parse(src).body[0].value
+            text = _lambda_arm_text(src, node)
+            self.assertEqual(text, "((a + b) if t else c)")
+            for env in ({"a": 1, "b": 2, "t": 1, "c": 9, "u": 0, "d": 7},
+                        {"a": 1, "b": 2, "t": 0, "c": 9, "u": 1, "d": 7},
+                        {"a": 1, "b": 2, "t": 0, "c": 9, "u": 0, "d": 7}):
+                self.assertEqual(eval(f"{text} if u else d", dict(env)),  # pylint: disable=eval-used
+                                 ((env["a"] + env["b"]) if env["t"] else env["c"])
+                                 if env["u"] else env["d"])
 
     def test_parenthesised_conditional_arm(self):
         src = ("def f(x, log):\n"

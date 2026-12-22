@@ -357,36 +357,43 @@ def _lambda_arm_text(source: str, node: ast.expr) -> Optional[str]:
     if text is None:
         return None
     if isinstance(node, (ast.Lambda, ast.IfExp, ast.NamedExpr, ast.Yield, ast.YieldFrom)):
-        if not text.startswith("("):
-            text = f"({text})"
+        # Wrap unconditionally: a segment never includes parentheses around the
+        # whole node, so a leading "(" only groups its first subexpression
+        # (``(a + b) if t else c``) and does not protect the rest.
+        text = f"({text})"
     return text
 
 
-def _if_return_expression(source: str, stmts: List[ast.stmt]) -> Optional[str]:
+def _if_return_expression(source: str, stmts: List[ast.stmt],
+                          fallthrough: Optional[str] = "None") -> Optional[str]:
     """The conditional expression an ``if``/``return`` statement chain computes, or None.
 
     A lambda body is one expression, but a conditional in it decompiles as statements:
     ``if v: return 'a'`` then ``return 'b'`` (the final return omitted when it is the
     implicit ``return None``).  Each arm may itself be such a chain, which is how a
     parenthesised conditional arm comes back.
+
+    ``fallthrough`` is the expression the enclosing continuation computes when a
+    nested block returns nothing of its own: ``if a:`` / ``if b: return 1`` /
+    ``return 2`` is ``(1 if b else 2) if a else 2``, not ``... else None``.
+    Statements after a ``return`` are unreachable (the decompiler duplicates a
+    shared tail return), so a leading return settles the chain.
     """
-    if len(stmts) == 1 and isinstance(stmts[0], ast.Return):
-        value = stmts[0].value
-        return "None" if value is None else _lambda_arm_text(source, value)
-    if not stmts or not isinstance(stmts[0], ast.If):
-        return None
+    if not stmts:
+        return fallthrough
     head, rest = stmts[0], stmts[1:]
-    then = _if_return_expression(source, head.body)
-    if then is None or (head.orelse and rest):
+    if isinstance(head, ast.Pass):
+        return _if_return_expression(source, rest, fallthrough)
+    if isinstance(head, ast.Return):
+        return "None" if head.value is None else _lambda_arm_text(source, head.value)
+    if not isinstance(head, ast.If):
         return None
-    if head.orelse:
-        otherwise = _if_return_expression(source, head.orelse)
-    elif rest:
-        otherwise = _if_return_expression(source, rest)
-    else:
-        otherwise = "None"  # the implicit return the decompiler left out
+    continuation = _if_return_expression(source, rest, fallthrough) if rest else fallthrough
+    then = _if_return_expression(source, head.body, continuation)
+    otherwise = (_if_return_expression(source, head.orelse, continuation)
+                 if head.orelse else continuation)
     test = _lambda_arm_text(source, head.test)
-    if otherwise is None or test is None:
+    if then is None or otherwise is None or test is None:
         return None
     return f"({then} if {test} else {otherwise})"
 
