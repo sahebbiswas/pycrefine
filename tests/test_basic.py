@@ -660,6 +660,37 @@ class TestStarredSetDisplay(unittest.TestCase):
                 self.assertEqual(results[0], results[1],
                                  f"{src} decompiled to:\n{out}")
 
+    def test_merged_display_in_assignments(self):
+        # The _MergedDisplay marker is a completed display once construction
+        # finishes; assignment handling must treat it as an ordinary
+        # expression, or a chained store builds the dict twice (losing
+        # identity), a walrus loses single evaluation, and a tuple
+        # assignment loses the previous value of a target it also reads
+        # (on 3.13+ the chained/tuple forms even unpack the dict).
+        import copy
+
+        cases = (
+            ("def f(d):\n    x = y = {**d}\n    x['k'] = 1\n    return x is y, y\n",
+             [({"a": 1},)], "x = y = {**d}"),
+            ("def f(d): return (x := {**d}) is x\n",
+             [({"a": 1},)], "(x := {**d}) is x"),
+            ("def f(d):\n    b = 'old'\n    a, b = b, {**d}\n    return a, b\n",
+             [({"a": 1},)], "a, b = b, {**d}"),
+            ("def f(d, e):\n    x = y = {**d, **e}\n    return x is y, y\n",
+             [({"a": 1}, {"b": 2})], "x = y = {**d, **e}"),
+        )
+        for src, argsets, shape in cases:
+            out = decompile(src)
+            self.assertIn(shape, out, f"{src} decompiled to:\n{out}")
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                self.assertEqual(results[0], results[1],
+                                 f"{src} decompiled to:\n{out}")
+
     def test_unary_non_numeric_stays_starred(self):
         # -'x' raises; folding it into the display would raise before the
         # earlier item is hashed, changing which exception wins.

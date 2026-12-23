@@ -1,7 +1,7 @@
 """Decompiler backend for CPython 3.13/3.14 bytecode."""
 from typing import List
 from .._constants import _VALUE_OPS
-from ..expr import _ChainedValue, _HashedSetDisplay, _UnpackAccessor
+from ..expr import _ChainedValue, _HashedSetDisplay, _MergedDisplay, _UnpackAccessor
 from .py311 import Decompiler311Plus
 from ..instructions import BytecodeInstruction
 
@@ -157,7 +157,7 @@ class Decompiler314(Decompiler311Plus):
         names_in_store = instr.argval if isinstance(instr.argval, (tuple, list)) else ()
         idx = self.pc - 1
         if (len(names_in_store) >= 2 and len(self.stack) >= len(names_in_store)
-                and all(type(v) is str or isinstance(v, _HashedSetDisplay) for v in self.stack[-len(names_in_store):])  # pylint: disable=unidiomatic-typecheck
+                and all(type(v) is str or isinstance(v, (_HashedSetDisplay, _MergedDisplay)) for v in self.stack[-len(names_in_store):])  # pylint: disable=unidiomatic-typecheck
                 and not (idx > 0 and self.instructions[idx - 1].opname.startswith("UNPACK"))):
             # `a, b = b, a`: the values are waiting side by side. The fused store takes
             # the first name from the top of the stack and the next from below it.
