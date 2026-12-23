@@ -1421,7 +1421,7 @@ class DecompilerGeneric(DecompilerBase):
                 break
             count += 2 if ins.opname == "STORE_FAST_STORE_FAST" else 1
         waiting = self.stack[-count:] if count else []
-        plain = len(waiting) == count and all(type(v) is str or isinstance(v, (_HashedSetDisplay, _MergedDisplay)) for v in waiting)  # pylint: disable=unidiomatic-typecheck
+        plain = len(waiting) == count and all(type(v) is str or isinstance(v, (_HashedSetDisplay, _MergedDisplay, _BoolExpr, _FString, _FStringField)) for v in waiting)  # pylint: disable=unidiomatic-typecheck
         if count >= 2 and plain and not (start > 0 and instrs[start - 1].opname.startswith("UNPACK")):
             self._begin_tuple_assign(count, True, start)
 
@@ -8617,7 +8617,7 @@ class DecompilerGeneric(DecompilerBase):
         is computed once; writing it per target would run it once per target).
         """
         value = self.stack[-1]
-        plain = type(value) is str or isinstance(value, (_YieldExpr, _HashedSetDisplay, _MergedDisplay))  # pylint: disable=unidiomatic-typecheck
+        plain = type(value) is str or isinstance(value, (_YieldExpr, _HashedSetDisplay, _MergedDisplay, _BoolExpr, _FString, _FStringField))  # pylint: disable=unidiomatic-typecheck
         if plain or is_unknown(value):
             first = self._next_real_index()
             store = self.instructions[first] if first is not None else None

@@ -691,6 +691,43 @@ class TestStarredSetDisplay(unittest.TestCase):
                 self.assertEqual(results[0], results[1],
                                  f"{src} decompiled to:\n{out}")
 
+    def test_fstring_and_bool_in_assignments(self):
+        # _FString/_FStringField/_BoolExpr markers are completed
+        # expressions; assignment handling must treat them as ordinary
+        # expressions, or a chained store evaluates them once per target
+        # (losing identity and repeating side effects), a walrus loses
+        # single evaluation, and a tuple assignment loses the previous
+        # value of a target it also reads (on 3.13+ the chained form
+        # even unpacks the string).
+        import copy
+
+        cases = (
+            ("def f(a):\n    x = y = f'v={a}'\n    return x is y, x\n",
+             [(1,)], "x = y = f"),
+            ("def f(a):\n    x = y = f'{a!r}'\n    return x is y, x\n",
+             [("s",)], "x = y = f"),
+            ("def f(log):\n    x = y = log.append(1) or log\n"
+             "    return x is y, log\n",
+             [([],)], "x = y = (log.append(1) or log)"),
+            ("def f(a): return (x := f'v={a}') is x\n",
+             [(1,)], "(x := f"),
+            ("def f(log): return (x := log.append(1) or log) is x, log\n",
+             [([],)], "(x := (log.append(1) or log)) is x"),
+            ("def f(a, b):\n    a, b = b, f'v={a}'\n    return a, b\n",
+             [("old-a", "old-b")], "a, b = b, f"),
+        )
+        for src, argsets, shape in cases:
+            out = decompile(src)
+            self.assertIn(shape, out, f"{src} decompiled to:\n{out}")
+            for args in argsets:
+                results = []
+                for code in (src, out):
+                    ns = {}
+                    exec(code, ns)
+                    results.append(ns["f"](*copy.deepcopy(args)))
+                self.assertEqual(results[0], results[1],
+                                 f"{src} decompiled to:\n{out}")
+
     def test_unary_non_numeric_stays_starred(self):
         # -'x' raises; folding it into the display would raise before the
         # earlier item is hashed, changing which exception wins.
