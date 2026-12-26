@@ -103,6 +103,12 @@ class TestFStringFields(unittest.TestCase):
         out = decompile("def f(d, n):\n    return f'a{d[\"k\"]}b{n}'\n")
         self.assertIn('f"a{d[\'k\']}b{n}"', out)
 
+    def test_composite_field_with_a_multiline_constant(self):
+        self.assert_same_behavior(
+            "n = 7\n"
+            "print(f'''before:{\"\"\"first\n\tsecond\"\"\"}:after={n:03d}''')\n"
+        )
+
 
 class TestFStringFieldBuilder(unittest.TestCase):
     """The pieces the handlers build the fields from."""
@@ -129,6 +135,43 @@ class TestFStringFieldBuilder(unittest.TestCase):
         self.assertEqual(str(self.dec._make_fstring_field('d["k"]')), "f'{d[\"k\"]}'")
         both = str(self.dec._make_fstring_field("f(\"a\", 'b')"))
         self.assertTrue(both.startswith('f"""') and both.endswith('"""'), both)
+
+    def test_escaped_constants_after_unicode_and_across_lines(self):
+        ns = {"café": "é", "bytes": None}
+        for value in ("雪\\\r\n", b"\x80\\\x00\n"):
+            with self.subTest(value=value):
+                expression = f"(café,\n {value!r}, café)"
+                field = str(self.dec._make_fstring_field(expression, "!r"))
+                self.assertNotIn("\\", field)
+                self.assertEqual(eval(field, ns), repr(("é", value, "é")))
+
+    def test_nested_rewrite_preserves_braces_conversion_and_dynamic_spec(self):
+        expression = 'f"first\\n{{label}} {value!r:>{width}}"'
+        ns = {"value": "x", "width": 6}
+        field = str(self.dec._make_fstring_field(expression))
+        self.assertNotIn("\\", field)
+        self.assertEqual(eval(field, ns), eval(expression, ns))
+
+    def test_python_312_target_keeps_legal_field_escapes(self):
+        from pycrefine.decompiler.generic import DecompilerGeneric
+
+        dec = DecompilerGeneric(compile("pass", "<t>", "exec"), target_version=(3, 12))
+        expression = repr("a\\\r\nb")
+        field = dec._make_fstring_field(expression)
+        self.assertEqual(field.piece, "{" + expression + "}")
+        if sys.version_info >= (3, 12):
+            self.assertEqual(eval(str(field)), "a\\\r\nb")
+
+    def test_ternary_branch_builds_a_valid_composite_fstring(self):
+        from pycrefine import BytecodeInstruction
+
+        value = "line\n\tend"
+        field = self.dec._make_fstring_field('"""' + value + '"""')
+        stack = [repr("before:"), field, repr(":after")]
+        build = BytecodeInstruction(0, "BUILD_STRING", 3, 3, 0, None, False)
+        self.dec._eval_branch_format_op(build, stack)
+        self.assertEqual(len(stack), 1)
+        self.assertEqual(eval(str(stack[0])), "before:" + value + ":after")
 
 
 if __name__ == "__main__":

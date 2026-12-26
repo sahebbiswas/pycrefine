@@ -4,6 +4,17 @@ from .test_helpers import decompile
 
 
 class TestStrings(unittest.TestCase):
+    def test_multiline_literal_uses_available_triple_quotes(self):
+        from pycrefine.decompiler.generic import DecompilerGeneric
+
+        dec = DecompilerGeneric(compile("pass", "<t>", "exec"))
+        for value, quote in (("雪\n\ttext", '"""'), ('a"""\nb', "'''"),
+                             ('a\nb"', "'''")):
+            with self.subTest(value=value):
+                literal = dec._format_val(value)
+                self.assertTrue(literal.startswith(quote), literal)
+                self.assertEqual(eval(literal), value)
+
     def test_conditional_fstring_concat(self):
         src = (
             "def f(input_ver):\n"

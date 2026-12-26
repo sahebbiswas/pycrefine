@@ -115,6 +115,7 @@ CAPABILITIES: Dict[str, Capability] = {
     # 3.12
     "cold_handlers": _since((3, 12), "Exception handlers are laid out after all the ordinary code, not inline after their try."),
     "chain_comparison_values": _since((3, 12), "A chained comparison used as a value is a run of links with a shared clean-up."),
+    "fstring_field_backslash": _since((3, 12), "An f-string replacement field may contain a backslash (PEP 701)."),
     "iterator_drop_uses_jump_backward": _since((3, 12), "The jump after the drop of a `for` loop's iterator is JUMP_BACKWARD."),
     "load_attr_method_flag": _since((3, 12), "LOAD_ATTR bit 0 marks a method load, which pushes the object and a NULL."),
     # 3.13

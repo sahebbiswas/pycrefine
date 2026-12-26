@@ -1,6 +1,7 @@
 """Text-level post-processing of decompiled source (imports, parentheses, elif flattening)."""
 import ast
 import io
+from bisect import bisect_left, bisect_right
 import re
 import tokenize
 from typing import Callable, FrozenSet, List, NamedTuple, Optional, Set, Tuple
@@ -665,23 +666,183 @@ def _leak_replacement(match: "re.Match") -> str:
             f"{match.group(1)}{match.group(2)} = None")
 
 
+def _string_literal_spans(text: str) -> Tuple[List[Tuple[int, int]], Optional[int]]:
+    """Character spans of the string literals in *text* (f-string literal text included on 3.12+).
+
+    Tokens collected before a tokenize error are kept: the output being cleaned up may not
+    parse, but a string that did tokenize is still a string. The second value is where
+    tokenizing stopped, if it did: nothing from there on is known not to be a string, so
+    cleanup leaves it alone rather than rewrite a literal it could not see.
+    """
+    offsets = [0]
+    for line in text.split("\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
+    spans = []
+    protected_from: Optional[int] = None
+    last_end = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            last_end = offsets[tok.end[0] - 1] + tok.end[1]
+            if tok.type == tokenize.STRING or tokenize.tok_name.get(tok.type) == "FSTRING_MIDDLE":
+                spans.append((offsets[tok.start[0] - 1] + tok.start[1], last_end))
+    except tokenize.TokenError as exc:
+        row = exc.args[1][0] if len(exc.args) > 1 and exc.args[1] else None
+        protected_from = offsets[row - 1] if row and row <= len(offsets) - 1 else last_end
+    except (IndentationError, SyntaxError) as exc:
+        protected_from = offsets[exc.lineno - 1] if exc.lineno and exc.lineno <= len(offsets) - 1 else last_end
+    return spans, protected_from
+
+
+def _masked_for_leak_search(text, spans, protected_from):
+    """*text* with literal interiors blanked, for the multiline leak search.
+
+    Same length, newlines and quotes kept, the 'func'/'class' tag itself
+    kept, and genuine lambda markers inside literals kept so a genuine
+    string-form leak can still complete its match. Everything else becomes
+    a NUL, not a space: a long masked literal must not become a whitespace
+    run for the pattern's leading indent to scan, and masking the character
+    after "lambda" must not create a marker the original did not have
+    ("'lambdax'" is not a leak). The assignment head inside a literal stays
+    masked, so no search starts there: the pattern's lazy suffix search was
+    quadratic over tuple-like text inside one literal with no lambda to
+    complete a match. A match span in the copy is the same span in the
+    original.
+    """
+    masked = list(text)
+    for start, end in spans:
+        if text[start:end] in ("'func'", '"func"', "'class'", '"class"'):
+            continue
+        for index in range(start, end):
+            if masked[index] not in "\n'\"":
+                masked[index] = "\x00"
+        for keyword in re.finditer(r"def\s+<lambda>|lambda(?=\s)", text[start:end]):
+            stop = keyword.end() + (1 if keyword.group(0) == "lambda" else 0)
+            for index in range(start + keyword.start(), start + stop):
+                masked[index] = text[index]
+    if protected_from is not None:
+        for index in range(protected_from, len(masked)):
+            if masked[index] != "\n":
+                masked[index] = "\x00"
+    return "".join(masked)
+
+
+def _multiline_leak_matches(masked_text, in_string):
+    """Matches of the multiline leak pattern in *masked_text*, in order.
+
+    Candidates are found by their assignment head first. The marker must
+    belong to the candidate's own statement: if the tuple already closed
+    before the first marker after it, the full pattern would borrow that
+    marker (and the closing delimiter) from a later statement, and
+    replacing the whole span would delete that statement too, so the
+    candidate is rejected. Literal interiors are masked, so parentheses
+    counted here are code parentheses.
+
+    Searching with the full pattern instead rescanned the suffix to the
+    same distant marker for every rejected candidate — quadratic over
+    repeated one-line tuples followed by one ``'lambda x'``. Here a
+    rejected candidate costs a scan of its own statement only, and the
+    full pattern runs anchored at a head whose marker is already known
+    to be inside the tuple.
+    """
+    pattern = re.compile(
+        r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
+        r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
+        flags=re.MULTILINE | re.DOTALL)
+    head_pattern = re.compile(
+        r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',",
+        flags=re.MULTILINE)
+    markers = [found.start() for found in
+               re.finditer(r"def\s+<lambda>|lambda\s", masked_text)]
+    search_from = 0
+    while True:
+        head = head_pattern.search(masked_text, search_from)
+        if head is None:
+            return
+        if in_string(head.start(2)):
+            search_from = head.start() + 1
+            continue
+        opening = masked_text.rindex("(", head.start(), head.end())
+        marker_index = bisect_left(markers, opening)
+        if marker_index == len(markers):
+            return
+        marker = markers[marker_index]
+        depth = 0
+        closed_at = None
+        for index in range(opening, marker):
+            char = masked_text[index]
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                closed_at = index
+                break
+        if closed_at is not None:
+            search_from = closed_at + 1
+            continue
+        match = pattern.match(masked_text, head.start())
+        if match is None:
+            # The marker is inside the tuple but no closing delimiter
+            # completes the pattern. If no delimiter occurs after the
+            # marker at all, no later candidate can complete either.
+            if not re.search(r"\n[ \t]*\)|'\)|\"\)|\"\"\"\)|'''\)",
+                             masked_text[marker:]):
+                return
+            search_from = head.start() + 1
+            continue
+        yield match
+        search_from = match.end()
+
+
 def replace_leaked_tuples(text: str) -> str:
     """Replace raw decompiler tuples (`('func', ...)`, `def <lambda>`) that reached the output with a comment.
 
     The whole statement is replaced so the output stays valid Python. The first pattern matches the
     string form made by `_render_func_tuple` (``lambda params: ...``) or a raw ``def <lambda>(params):``
     block; the second an un-wrapped tuple floating on one line; the third a stray ``def <lambda>`` block.
+    A match that starts inside a string literal is the string's content, not a leak: a one-line
+    ``repr()`` of a value holding ``x = ('class', 0)`` (#406) must keep its value. When
+    tokenizing fails, everything from the error on is left alone for the same reason; the
+    tradeoff is that a genuine leak after a tokenization error also stays unchanged, in
+    output that already does not parse at that error.
     """
-    text = re.sub(
-        r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
-        r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
-        _leak_replacement, text, flags=re.MULTILINE | re.DOTALL)
-    text = re.sub(r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',[^\n]*", _leak_replacement, text)
+    spans, protected_from = _string_literal_spans(text)
+    starts = [start for start, _end in spans]
+
+    def refresh() -> None:
+        # Each pass may shift offsets, so the spans are recomputed between passes.
+        nonlocal spans, protected_from, starts
+        spans, protected_from = _string_literal_spans(text)
+        starts = [start for start, _end in spans]
+
+    def in_string(pos: int) -> bool:
+        if protected_from is not None and pos >= protected_from:
+            return True
+        index = bisect_right(starts, pos) - 1
+        return index >= 0 and pos < spans[index][1]
+
+    def leak(match: "re.Match") -> str:
+        return match.group(0) if in_string(match.start(2)) else _leak_replacement(match)
+
+    masked_text = _masked_for_leak_search(text, spans, protected_from)
+    if "lambda" in masked_text:
+        pieces, pos = [], 0
+        for match in _multiline_leak_matches(masked_text, in_string):
+            pieces.append(text[pos:match.start()])
+            pieces.append(_leak_replacement(match))
+            pos = match.end()
+        pieces.append(text[pos:])
+        text = "".join(pieces)
+    refresh()
+    text = re.sub(r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',[^\n]*", leak, text)
+    refresh()
+
+    def stray(match: "re.Match") -> str:
+        if in_string(match.start() + match.group(0).find("def")):
+            return match.group(0)
+        return f"{match.group(1)}# <genexpr/lambda — not reconstructable>\n{match.group(1)}pass"
+
     # the header line and the lines indented below it
     return re.sub(
         r"^([ \t]*)[^'\"\n]*(?:def\s+<lambda>).*(?:\n\1[ \t]+\S.*|\n[ \t]*(?=(?:\n[ \t]*)*\n\1[ \t]+\S))*",
-        lambda m: f"{m.group(1)}# <genexpr/lambda — not reconstructable>\n{m.group(1)}pass",
-        text, flags=re.MULTILINE)
+        stray, text, flags=re.MULTILINE)
 
 
 class PostProcessTransform(NamedTuple):
