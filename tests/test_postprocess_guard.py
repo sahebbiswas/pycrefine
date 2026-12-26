@@ -230,6 +230,21 @@ class TestTransforms(unittest.TestCase):
         self.assertEqual(pp.replace_leaked_tuples(text), text)
         self.assertLess(time.perf_counter() - start, 1.0)
 
+    def test_rejected_tuples_do_not_rescan_to_a_distant_marker(self):
+        # Each one-line tuple is rejected because it closes before the
+        # 'lambda x' marker in the last statement; searching with the
+        # multiline pattern rescanned the suffix to that marker for every
+        # candidate (2.6s at this size), so candidates are bounded to
+        # their own statement before the pattern runs.
+        import time
+
+        text = "c = ('class', 0)\n" * 2000 + "print('lambda x')\n"
+        expected = ("# <class \u2014 not reconstructable>\nc = None\n" * 2000
+                    + "print('lambda x')\n")
+        start = time.perf_counter()
+        self.assertEqual(pp.replace_leaked_tuples(text), expected)
+        self.assertLess(time.perf_counter() - start, 1.0)
+
     def test_a_multiline_string_form_leak_is_still_replaced(self):
         out = pp.replace_leaked_tuples("f = ('func',\n     'lambda x: x')\n")
         self.assertEqual(

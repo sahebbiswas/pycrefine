@@ -1,7 +1,7 @@
 """Text-level post-processing of decompiled source (imports, parentheses, elif flattening)."""
 import ast
 import io
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import re
 import tokenize
 from typing import Callable, FrozenSet, List, NamedTuple, Optional, Set, Tuple
@@ -726,6 +726,71 @@ def _masked_for_leak_search(text, spans, protected_from):
     return "".join(masked)
 
 
+def _multiline_leak_matches(masked_text, in_string):
+    """Matches of the multiline leak pattern in *masked_text*, in order.
+
+    Candidates are found by their assignment head first. The marker must
+    belong to the candidate's own statement: if the tuple already closed
+    before the first marker after it, the full pattern would borrow that
+    marker (and the closing delimiter) from a later statement, and
+    replacing the whole span would delete that statement too, so the
+    candidate is rejected. Literal interiors are masked, so parentheses
+    counted here are code parentheses.
+
+    Searching with the full pattern instead rescanned the suffix to the
+    same distant marker for every rejected candidate — quadratic over
+    repeated one-line tuples followed by one ``'lambda x'``. Here a
+    rejected candidate costs a scan of its own statement only, and the
+    full pattern runs anchored at a head whose marker is already known
+    to be inside the tuple.
+    """
+    pattern = re.compile(
+        r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
+        r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
+        flags=re.MULTILINE | re.DOTALL)
+    head_pattern = re.compile(
+        r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',",
+        flags=re.MULTILINE)
+    markers = [found.start() for found in
+               re.finditer(r"def\s+<lambda>|lambda\s", masked_text)]
+    search_from = 0
+    while True:
+        head = head_pattern.search(masked_text, search_from)
+        if head is None:
+            return
+        if in_string(head.start(2)):
+            search_from = head.start() + 1
+            continue
+        opening = masked_text.rindex("(", head.start(), head.end())
+        marker_index = bisect_left(markers, opening)
+        if marker_index == len(markers):
+            return
+        marker = markers[marker_index]
+        depth = 0
+        closed_at = None
+        for index in range(opening, marker):
+            char = masked_text[index]
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                closed_at = index
+                break
+        if closed_at is not None:
+            search_from = closed_at + 1
+            continue
+        match = pattern.match(masked_text, head.start())
+        if match is None:
+            # The marker is inside the tuple but no closing delimiter
+            # completes the pattern. If no delimiter occurs after the
+            # marker at all, no later candidate can complete either.
+            if not re.search(r"\n[ \t]*\)|'\)|\"\)|\"\"\"\)|'''\)",
+                             masked_text[marker:]):
+                return
+            search_from = head.start() + 1
+            continue
+        yield match
+        search_from = match.end()
+
+
 def replace_leaked_tuples(text: str) -> str:
     """Replace raw decompiler tuples (`('func', ...)`, `def <lambda>`) that reached the output with a comment.
 
@@ -758,34 +823,11 @@ def replace_leaked_tuples(text: str) -> str:
 
     masked_text = _masked_for_leak_search(text, spans, protected_from)
     if "lambda" in masked_text:
-        pattern = re.compile(
-            r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
-            r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
-            flags=re.MULTILINE | re.DOTALL)
-        pieces, pos, search_from = [], 0, 0
-        while True:
-            match = pattern.search(masked_text, search_from)
-            if match is None:
-                break
-            # The marker must belong to this statement: if the tuple already
-            # closed before it, the match borrowed the marker (and the
-            # closing delimiter) from a later statement, and replacing the
-            # whole span would delete that statement too. Literal interiors
-            # are masked, so parentheses counted here are code parentheses.
-            marker = re.search(r"def\s+<lambda>|lambda\s",
-                               masked_text[match.start():match.end()])
-            depth = 0
-            closed = False
-            opening = masked_text.index("(", match.start())
-            for char in masked_text[opening:match.start() + marker.start()]:
-                depth += (char == "(") - (char == ")")
-                closed = closed or depth == 0
-            if closed or in_string(match.start(2)):
-                search_from = match.start() + 1
-                continue
+        pieces, pos = [], 0
+        for match in _multiline_leak_matches(masked_text, in_string):
             pieces.append(text[pos:match.start()])
             pieces.append(_leak_replacement(match))
-            pos = search_from = match.end()
+            pos = match.end()
         pieces.append(text[pos:])
         text = "".join(pieces)
     refresh()
