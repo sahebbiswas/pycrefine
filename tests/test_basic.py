@@ -785,9 +785,9 @@ class TestStarredSetDisplay(unittest.TestCase):
         assert_contains(out, "return {*{a}, {[]}}", "return {a, (1, 2), -1}")
 
     def test_cr_in_string_inside_merged_display(self):
-        # _format_val emits a string holding CR and LF as a triple-quoted
-        # literal; the AST counts the lone CR as a line break, so extracting
-        # the items after it must split lines on Python's newline rules.
+        # A string holding CR and LF inside a merged display: the items
+        # after it must be extracted intact, and the CR must survive a
+        # file round-trip (#406).
         import copy
 
         cases = (
@@ -798,28 +798,50 @@ class TestStarredSetDisplay(unittest.TestCase):
         )
         for src, argsets in cases:
             out = decompile(src)
+            # Writing the output to a file and recompiling applies source
+            # newline translation (CRLF and lone CR become LF).
+            out_file = out.replace("\r\n", "\n").replace("\r", "\n")
             for args in argsets:
                 results = []
-                for code in (src, out):
+                for code in (src, out_file):
                     ns = {}
                     exec(code, ns)
                     results.append(ns["f"](*copy.deepcopy(args)))
-                # A literal CR in the triple-quoted output reads back as LF
-                # (source newline translation, as on main); what this pins is
-                # that decompilation completes and the items after the string
-                # are extracted intact.
-                def normalized(value):
-                    if isinstance(value, str):
-                        return value.replace("\r\n", "\n").replace("\r", "\n")
-                    if isinstance(value, list):
-                        return [normalized(item) for item in value]
-                    if isinstance(value, (set, frozenset)):
-                        return {normalized(item) for item in value}
-                    if isinstance(value, dict):
-                        return {normalized(k): normalized(v) for k, v in value.items()}
-                    return value
+                self.assertEqual(results[0], results[1],
+                                 f"{src} decompiled to:\n{out}")
 
-                self.assertEqual(normalized(results[0]), results[1],
+    def test_multiline_string_constant_round_trips_through_a_file(self):
+        # #406: _format_val wrapped any string containing a newline in
+        # triple quotes verbatim, so a carriage return read back as LF
+        # after source newline translation, a backslash escaped what
+        # followed (or the closing quotes, making invalid syntax), a
+        # trailing quote merged with the closing delimiter, and a NUL
+        # could not appear in source at all. Each value must compile
+        # back to exactly itself in assignment, dict-key, list-element
+        # and call-argument positions.
+        import copy
+
+        values = (
+            "a\r\nb", "a\rb\nc", "a\\\nb", "a\n\\", 'a\n"', "a\n''",
+            'x\'\'\'"""y\nz', "a\x00b\nc", "a\x0cb\nc", "plain\ntext",
+        )
+        templates = (
+            "def f(v):\n    s = {v!r}\n    return s\n",
+            "def f(v):\n    return {{{v!r}: 1}}\n",
+            "def f(v):\n    return [{v!r}, 7]\n",
+            "def f(v):\n    return len({v!r})\n",
+        )
+        for value in values:
+            for template in templates:
+                src = template.format(v=value)
+                out = decompile(src)
+                out_file = out.replace("\r\n", "\n").replace("\r", "\n")
+                results = []
+                for code in (src, out_file):
+                    ns = {}
+                    exec(compile(code, "<round-trip>", "exec"), ns)
+                    results.append(ns["f"](copy.deepcopy(value)))
+                self.assertEqual(results[0], results[1],
                                  f"{src} decompiled to:\n{out}")
 
     def test_nested_starred_keeps_construction_boundary(self):

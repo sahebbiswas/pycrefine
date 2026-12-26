@@ -1494,9 +1494,17 @@ class DecompilerGeneric(DecompilerBase):
                             return shorthand
                         break
         if isinstance(val, str) and "\n" in val:
-            if '"""' in val:
-                return f"'''{val}'''"
-            return f'"""{val}"""'
+            # A triple-quoted literal keeps the text as written only when it
+            # compiles back to exactly val, as in _docstring_literal: a raw
+            # carriage return reads back as a newline (source newline
+            # translation), a backslash escapes what follows (or the closing
+            # quotes), a NUL cannot appear in source at all, and a trailing
+            # quote merges with the closing delimiter. repr() escapes all
+            # of those, so fall back to it (#406).
+            printable = all(c.isprintable() or c in "\n\t" for c in val)
+            for quote in ('"""', "'''"):
+                if printable and "\\" not in val and quote not in val and not val.endswith(quote[0]):
+                    return quote + val + quote
         return _const_repr(val)
 
     def _has_exception_handler(self) -> bool:
