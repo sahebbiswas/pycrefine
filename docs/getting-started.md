@@ -106,7 +106,8 @@ source = decompiler.decompile()
 
 A `.pyc` file records which Python compiled it. Bytecode from Python 3.9 to 3.14 can be decompiled
 under any Python 3.9 or later: pycrefine reads the instructions itself, so it does not need the
-Python that wrote the file. The file name usually tells you the version (`cpython-312` is 3.12); if it
+Python that wrote the file. Python 3.15 bytecode is reconstructable but not yet tested, and for
+now only decompiles under a 3.15 host. The file name usually tells you the version (`cpython-312` is 3.12); if it
 does not, see [Which Python wrote this file?](use-cases.md#find-out-which-python-wrote-a-pyc-file).
 
 Running it under the version that wrote the file is still an option, for example to compare with

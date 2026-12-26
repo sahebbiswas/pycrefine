@@ -47,7 +47,8 @@ class PythonVersion:
 
 
 # Magic-number bands, from the history in CPython's Lib/importlib/_bootstrap_external.py.
-# Final releases: 3.9 = 3425, 3.10 = 3439, 3.11 = 3495, 3.12 = 3531, 3.13 = 3571, 3.14 = 3627.
+# Final releases: 3.9 = 3425, 3.10 = 3439, 3.11 = 3495, 3.12 = 3531, 3.13 = 3571, 3.14 = 3627,
+# 3.15 = 3666.
 # Bands are generous so pre-releases are accepted.
 VERSIONS: Tuple[PythonVersion, ...] = (
     PythonVersion((3, 4), 3310, 3349),
@@ -62,13 +63,17 @@ VERSIONS: Tuple[PythonVersion, ...] = (
     # 3.13 introduced the fused superinstructions that only Decompiler314 understands.
     PythonVersion((3, 13), 3550, 3599, TESTED, "Decompiler314", cross_host=True),
     PythonVersion((3, 14), 3600, 3649, TESTED, "Decompiler314", cross_host=True),
+    # 3.15 is being brought up (#413-#419): the 3.14 backend rebuilds simple code, but the
+    # virtual-iterator stack, the extended common constants and lazy imports are not handled
+    # yet, and there are no opcode tables, so it only reads under a 3.15 host for now.
+    PythonVersion((3, 15), 3650, 3699, RECONSTRUCTABLE, "Decompiler314"),
 )
 
 # Magic numbers above the newest band, up to this limit, belong to a Python newer than this
 # table. It is refused rather than decompiled with the newest backend. Anything higher is
 # not a plausible magic number at all (a source file or archive read as a header).
 FUTURE_MAGIC_LIMIT = 5000
-FUTURE_LABEL = "3.15+"
+FUTURE_LABEL = "3.16+"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -129,7 +134,16 @@ CAPABILITIES: Dict[str, Capability] = {
     "condition_tested_once": _since((3, 14), "A `while` condition is tested once, at the loop head, and not copied to the bottom."),
     "loop_head_condition": Capability(
         "The condition of a `while` is tested at the head of the loop, so a conditional jump above the head is "
-        "an enclosing `if`: 3.9 and 3.14.", ((None, (3, 10)), ((3, 14), None))),
+        "an enclosing `if`: 3.9 and 3.14 and later.", ((None, (3, 10)), ((3, 14), None))),
+    # 3.15 (handlers land in #414-#417; the entries name the shapes now, per docs/extending.md)
+    "virtual_iterators": _since((3, 15), "GET_ITER takes an argument and a loop or `yield from` keeps two stack items "
+                                         "(iterator and NULL, or object and index), changing FOR_ITER, SEND, END_SEND "
+                                         "and POP_ITER."),
+    "extended_common_constants": _since((3, 15), "LOAD_COMMON_CONSTANT covers twelve constants (adding list, set, "
+                                                 "None, '', True, False and -1), so the compiler emits it where 3.14 "
+                                                 "emitted LOAD_CONST."),
+    "lazy_import_flag": _since((3, 15), "IMPORT_NAME packs flags under the name index (arg >> 2); the low bits mark "
+                                        "a lazy import (PEP 810)."),
 }
 
 
@@ -158,7 +172,7 @@ def is_future_magic(version_id: int) -> bool:
 
 
 def supported_range() -> str:
-    """The reconstructable versions as text, e.g. ``3.9 to 3.14``.
+    """The reconstructable versions as text, e.g. ``3.9 to 3.15``.
 
     Raises:
         ValueError: if the table lists no reconstructable version.
