@@ -3561,7 +3561,8 @@ class DecompilerGeneric(DecompilerBase):
                         p = p_val.piece if isinstance(p_val, _FStringField) else self._format_fstring_part(str(p_val))
                         parts.insert(0, p)
                 res = "".join(parts)
-                mini_stack.append(_FString(f'f"{res}"', res))
+                quote = self._fstring_quote(res) if '"' in res or "\n" in res else '"'
+                mini_stack.append(_FString(f"f{quote}{res}{quote}", res))
             elif op in ("BUILD_MAP", "BUILD_CONST_KEY_MAP"):
                 count = int(ins.arg) if ins.arg is not None else 0
                 pop_cnt = (count * 2) if op == "BUILD_MAP" else (count + 1)
@@ -8723,21 +8724,73 @@ class DecompilerGeneric(DecompilerBase):
 
     @staticmethod
     def _fstring_quote(piece: str) -> str:
-        """The quote that lets *piece* stand alone as an f-string before 3.12 (no quote reuse inside a field)."""
-        for quote in ('"', "'"):
-            if quote not in piece:
-                return quote
+        """The quote that lets *piece* stand alone as an f-string before 3.12 (no quote reuse inside a field).
+
+        A piece holding a newline (a triple-quoted constant in the field) needs a triple
+        quote of its own there, whatever quotes the piece itself avoids.
+        """
+        if "\n" not in piece:
+            for quote in ('"', "'"):
+                if quote not in piece:
+                    return quote
         for quote in ('"""', "'''"):
             if quote not in piece and not piece.endswith(quote[0]):
                 return quote
         return '"'
+
+    @staticmethod
+    def _backslash_free_constant(val: Any) -> str:
+        """A string or bytes constant written without a backslash, for a pre-3.12 f-string field.
+
+        A triple-quoted literal keeps the text verbatim when that compiles back to exactly
+        *val* (no backslash, carriage return or NUL in it, the chosen quote absent, no
+        trailing quote); anything else is built from its code points.
+        """
+        if isinstance(val, bytes):
+            return f"bytes([{', '.join(str(b) for b in val)}])"
+        if "\\" not in val and "\r" not in val and "\x00" not in val:
+            for quote in ('"""', "'''"):
+                if quote not in val and not val.endswith(quote[0]):
+                    return quote + val + quote
+        return f"''.join(map(chr, [{', '.join(str(ord(c)) for c in val)}]))"
+
+    def _fstring_field_text(self, text: str) -> str:
+        """*text* with any escaped string constant rewritten backslash-free before 3.12.
+
+        An f-string replacement field could not contain a backslash before PEP 701, so the
+        ``repr()`` _format_val falls back to for a multiline constant holding a form feed,
+        a backslash or the like (#406) would not recompile there. Only the constants are
+        rewritten; the rest of the expression is kept as written.
+        """
+        if "\\" not in text or self._supports("fstring_field_backslash"):
+            return text
+        try:
+            tree = ast.parse(text, mode="eval")
+        except SyntaxError:
+            return text
+        lines = text.split("\n")
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line.encode("utf-8")) + 1)
+        edits = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                segment = ast.get_source_segment(text, node)
+                if segment and "\\" in segment:
+                    edits.append((starts[node.lineno - 1] + node.col_offset,
+                                  starts[node.end_lineno - 1] + node.end_col_offset,
+                                  self._backslash_free_constant(node.value)))
+        raw = text.encode("utf-8")
+        for start, end, replacement in sorted(edits, reverse=True):
+            raw = raw[:start] + replacement.encode("utf-8") + raw[end:]
+        return raw.decode("utf-8")
 
     def _make_fstring_field(self, value: Any, conversion: str = "", spec: Any = None) -> _FStringField:
         """
         The field ``{value!r:spec}``, as the f-string a lone field is. The expression is set off
         by a space when it starts with a brace (``{ {1, 2} }``), which would be read as an escape.
         """
-        text = str(value)
+        text = self._fstring_field_text(str(value))
         if text.startswith("{"):
             text = f" {text} "
         piece = "{" + text + conversion + (f":{self._fstring_spec(spec)}" if spec is not None else "") + "}"
@@ -8828,8 +8881,9 @@ class DecompilerGeneric(DecompilerBase):
                 parts.insert(0, p)
         res = "".join(parts)
         # Before 3.12 a field cannot reuse the quote its f-string is written with, so a field
-        # that holds a double quote needs another outer quote.
-        quote = self._fstring_quote(res) if quote_in_field else '"'
+        # that holds a double quote needs another outer quote; a field holding a newline
+        # needs a triple-quoted outer string.
+        quote = self._fstring_quote(res) if quote_in_field or "\n" in res else '"'
         self.stack.append(_FString(f"f{quote}{res}{quote}", res))
         # ── jumps / control flow ───────────────────────────────────────
 

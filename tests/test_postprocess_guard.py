@@ -184,6 +184,18 @@ class TestTransforms(unittest.TestCase):
         out = pp.replace_leaked_tuples("c = ('class', 'C', 1)")
         self.assertEqual(out, "# <class \u2014 not reconstructable>\nc = None")
 
+    def test_a_leaked_tuple_inside_a_string_is_left_alone(self):
+        # The one-line repr() a value like this gets since #406 is not
+        # masked as a multi-line string, so the cleanup must not match
+        # the tuple-like text inside the literal and break the line.
+        for text in ('x = "x = (\'class\', 0)\\n\\f"\n',
+                     'x = "f = (\'func\', \'n\', lambda y: y)\\n\\f"\n',
+                     'x = """\ndef <lambda>(y):\n    a = 1\n"""\nprint(x)\n'):
+            with self.subTest(text=text):
+                self.assertEqual(pp.replace_leaked_tuples(text), text)
+                self.assertEqual(ast.dump(ast.parse(pp.replace_leaked_tuples(text))),
+                                 ast.dump(ast.parse(text)))
+
     def test_replace_stray_lambda_def(self):
         out = pp.replace_leaked_tuples("def <lambda>(x):\n    a = 1\n\n    return x\ny = 1")
         self.assertIn("not reconstructable", out)

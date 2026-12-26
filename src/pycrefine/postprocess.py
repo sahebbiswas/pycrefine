@@ -665,23 +665,61 @@ def _leak_replacement(match: "re.Match") -> str:
             f"{match.group(1)}{match.group(2)} = None")
 
 
+def _string_literal_spans(text: str) -> List[Tuple[int, int]]:
+    """Character spans of the string literals in *text* (f-string literal text included on 3.12+).
+
+    Tokens collected before a tokenize error are kept: the output being cleaned up may not
+    parse, but a string that did tokenize is still a string.
+    """
+    offsets = [0]
+    for line in text.split("\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
+    spans = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.STRING or tokenize.tok_name.get(tok.type) == "FSTRING_MIDDLE":
+                spans.append((offsets[tok.start[0] - 1] + tok.start[1],
+                              offsets[tok.end[0] - 1] + tok.end[1]))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return spans
+
+
 def replace_leaked_tuples(text: str) -> str:
     """Replace raw decompiler tuples (`('func', ...)`, `def <lambda>`) that reached the output with a comment.
 
     The whole statement is replaced so the output stays valid Python. The first pattern matches the
     string form made by `_render_func_tuple` (``lambda params: ...``) or a raw ``def <lambda>(params):``
     block; the second an un-wrapped tuple floating on one line; the third a stray ``def <lambda>`` block.
+    A match that starts inside a string literal is the string's content, not a leak: a one-line
+    ``repr()`` of a value holding ``x = ('class', 0)`` (#406) must keep its value.
     """
+    spans = _string_literal_spans(text)
+
+    def in_string(pos: int) -> bool:
+        return any(start <= pos < end for start, end in spans)
+
+    def leak(match: "re.Match") -> str:
+        return match.group(0) if in_string(match.start(2)) else _leak_replacement(match)
+
     text = re.sub(
         r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
         r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
-        _leak_replacement, text, flags=re.MULTILINE | re.DOTALL)
-    text = re.sub(r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',[^\n]*", _leak_replacement, text)
+        leak, text, flags=re.MULTILINE | re.DOTALL)
+    # Each pass may shift offsets, so the spans are recomputed between passes.
+    spans = _string_literal_spans(text)
+    text = re.sub(r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',[^\n]*", leak, text)
+    spans = _string_literal_spans(text)
+
+    def stray(match: "re.Match") -> str:
+        if in_string(match.start() + match.group(0).find("def")):
+            return match.group(0)
+        return f"{match.group(1)}# <genexpr/lambda — not reconstructable>\n{match.group(1)}pass"
+
     # the header line and the lines indented below it
     return re.sub(
         r"^([ \t]*)[^'\"\n]*(?:def\s+<lambda>).*(?:\n\1[ \t]+\S.*|\n[ \t]*(?=(?:\n[ \t]*)*\n\1[ \t]+\S))*",
-        lambda m: f"{m.group(1)}# <genexpr/lambda — not reconstructable>\n{m.group(1)}pass",
-        text, flags=re.MULTILINE)
+        stray, text, flags=re.MULTILINE)
 
 
 class PostProcessTransform(NamedTuple):

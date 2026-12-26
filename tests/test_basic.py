@@ -844,6 +844,33 @@ class TestStarredSetDisplay(unittest.TestCase):
                 self.assertEqual(results[0], results[1],
                                  f"{src} decompiled to:\n{out}")
 
+    def test_multiline_string_constant_in_an_fstring_field(self):
+        # A field constant that _format_val now renders with repr() escapes
+        # (#406) cannot stand in an f-string field before 3.12, where a
+        # backslash is not allowed there; it is written backslash-free
+        # instead, and a field holding a newline gets a triple-quoted
+        # outer f-string. The value must survive a file round-trip.
+        import copy
+
+        ff = chr(12)
+        cases = (
+            ("def f(v):\n    return f'''{\"\"\"a" + ff + "b\n'\"x\"\"\"}'''\n", (None,)),
+            ("def f(v):\n    return f'''{\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+            ("def f(v):\n    return f'''{v(\"\"\"a" + ff + "b\n'\"x\"\"\")}'''\n",
+             (lambda s: s,)),
+            ("def f(v):\n    return f'''{b\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+        )
+        for src, args in cases:
+            out = decompile(src)
+            out_file = out.replace("\r\n", "\n").replace("\r", "\n")
+            results = []
+            for code in (src, out_file):
+                ns = {}
+                exec(compile(code, "<round-trip>", "exec"), ns)
+                results.append(ns["f"](*copy.deepcopy(args)))
+            self.assertEqual(results[0], results[1],
+                             f"{src} decompiled to:\n{out}")
+
     def test_nested_starred_keeps_construction_boundary(self):
         # The list finishes before a is hashed, so b() can enable a.__hash__.
         # Folding to {a, *b()} would hash a first and raise.
