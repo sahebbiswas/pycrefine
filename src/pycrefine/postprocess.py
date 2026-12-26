@@ -693,6 +693,34 @@ def _string_literal_spans(text: str) -> Tuple[List[Tuple[int, int]], Optional[in
     return spans, protected_from
 
 
+def _masked_for_leak_search(text, spans, protected_from):
+    """*text* with literal interiors blanked, for the multiline leak search.
+
+    Same length, newlines and quotes kept, the 'func'/'class' tag itself
+    kept, and lambda keywords inside literals kept so a genuine string-form
+    leak can still complete its match. The assignment head inside a literal
+    stays blanked, so no search starts there: the pattern's lazy suffix
+    search was quadratic over tuple-like text inside one literal with no
+    lambda to complete a match. A match span in the copy is the same span
+    in the original.
+    """
+    masked = list(text)
+    for start, end in spans:
+        if text[start:end] in ("'func'", '"func"', "'class'", '"class"'):
+            continue
+        for index in range(start, end):
+            if masked[index] not in "\n'\"":
+                masked[index] = " "
+        for keyword in re.finditer(r"def\s+<lambda>|lambda", text[start:end]):
+            for index in range(start + keyword.start(), start + keyword.end()):
+                masked[index] = text[index]
+    if protected_from is not None:
+        for index in range(protected_from, len(masked)):
+            if masked[index] != "\n":
+                masked[index] = " "
+    return "".join(masked)
+
+
 def replace_leaked_tuples(text: str) -> str:
     """Replace raw decompiler tuples (`('func', ...)`, `def <lambda>`) that reached the output with a comment.
 
@@ -700,7 +728,10 @@ def replace_leaked_tuples(text: str) -> str:
     string form made by `_render_func_tuple` (``lambda params: ...``) or a raw ``def <lambda>(params):``
     block; the second an un-wrapped tuple floating on one line; the third a stray ``def <lambda>`` block.
     A match that starts inside a string literal is the string's content, not a leak: a one-line
-    ``repr()`` of a value holding ``x = ('class', 0)`` (#406) must keep its value.
+    ``repr()`` of a value holding ``x = ('class', 0)`` (#406) must keep its value. When
+    tokenizing fails, everything from the error on is left alone for the same reason; the
+    tradeoff is that a genuine leak after a tokenization error also stays unchanged, in
+    output that already does not parse at that error.
     """
     spans, protected_from = _string_literal_spans(text)
     starts = [start for start, _end in spans]
@@ -720,10 +751,20 @@ def replace_leaked_tuples(text: str) -> str:
     def leak(match: "re.Match") -> str:
         return match.group(0) if in_string(match.start(2)) else _leak_replacement(match)
 
-    text = re.sub(
-        r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
-        r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
-        leak, text, flags=re.MULTILINE | re.DOTALL)
+    masked_text = _masked_for_leak_search(text, spans, protected_from)
+    if "lambda" in masked_text:
+        pieces, pos = [], 0
+        for match in re.finditer(
+                r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
+                r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
+                masked_text, flags=re.MULTILINE | re.DOTALL):
+            if match.start() < pos or in_string(match.start(2)):
+                continue
+            pieces.append(text[pos:match.start()])
+            pieces.append(_leak_replacement(match))
+            pos = match.end()
+        pieces.append(text[pos:])
+        text = "".join(pieces)
     refresh()
     text = re.sub(r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',[^\n]*", leak, text)
     refresh()

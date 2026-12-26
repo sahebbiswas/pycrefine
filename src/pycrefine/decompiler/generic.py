@@ -8751,27 +8751,40 @@ class DecompilerGeneric(DecompilerBase):
         """
         if isinstance(val, bytes):
             return f"b''.fromhex('{val.hex()}')"
-        if not encoded and "\\" not in val and "\r" not in val and "\x00" not in val:
+        # A lone surrogate cannot be written verbatim either: the recovered
+        # source could not be encoded as UTF-8 at all.
+        if not encoded and "\\" not in val and "\r" not in val and "\x00" not in val \
+                and not any(0xD800 <= ord(c) <= 0xDFFF for c in val):
             for quote in ('"""', "'''"):
                 if quote not in val and not val.endswith(quote[0]):
                     return quote + val + quote
         try:
             return f"b''.fromhex('{val.encode('utf-8').hex()}').decode()"
-        except UnicodeEncodeError:      # lone surrogates have no UTF-8 form
-            return f"''.join(map(chr, [{', '.join(str(ord(c)) for c in val)}]))"
+        except UnicodeEncodeError:      # lone surrogates round-trip via surrogatepass
+            hex_form = val.encode("utf-8", "surrogatepass").hex()
+            return f"b''.fromhex('{hex_form}').decode('utf-8', 'surrogatepass')"
 
     def _joined_fstring_body(self, node: ast.JoinedStr, segment) -> Optional[str]:
         """The literal text and fields of a nested f-string, for triple-quoting it."""
         pieces = []
         for part in node.values:
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                if any(c in part.value for c in "\\\r\x00"):
+                if any(c in part.value for c in "\\\r\x00") \
+                        or any(0xD800 <= ord(c) <= 0xDFFF for c in part.value):
                     return None
                 pieces.append(part.value.replace("{", "{{").replace("}", "}}"))
             elif isinstance(part, ast.FormattedValue):
                 field = segment(part.value)
                 if "\\" in field:
                     return None
+                # The span omits grouping parentheses, which a lambda, walrus
+                # or yield needs inside a field; a leading brace needs the
+                # spacing _make_fstring_field uses, or {{v}} reads as literal
+                # braces instead of a set interpolation.
+                if isinstance(part.value, (ast.Lambda, ast.NamedExpr, ast.Yield, ast.YieldFrom)):
+                    field = f"({field})"
+                elif field.startswith("{"):
+                    field = f" {field} "
                 if part.conversion != -1:
                     field += "!" + chr(part.conversion)
                 if part.format_spec is not None:
@@ -8790,8 +8803,8 @@ class DecompilerGeneric(DecompilerBase):
         lines = text.split("\n")
         starts = [0]
         for line in lines:
-            starts.append(starts[-1] + len(line.encode("utf-8")) + 1)
-        raw = text.encode("utf-8")
+            starts.append(starts[-1] + len(line.encode("utf-8", "surrogatepass")) + 1)
+        raw = text.encode("utf-8", "surrogatepass")
 
         def span(node: Any) -> Tuple[int, int]:
             return (starts[node.lineno - 1] + node.col_offset,
@@ -8799,15 +8812,16 @@ class DecompilerGeneric(DecompilerBase):
 
         def segment(node: Any) -> str:
             start, end = span(node)
-            return raw[start:end].decode("utf-8")
+            return raw[start:end].decode("utf-8", "surrogatepass")
 
         edits: List[Tuple[int, int, str]] = []
-        covered: List[Tuple[int, int]] = []
 
         def visit(node: ast.AST) -> None:
+            # No covered-span guard: an edited node returns without descending,
+            # and location-less nodes (comprehension, arguments) would report
+            # span (0, 0) and be skipped whenever an edit starts at column 0,
+            # leaving escaped constants in their children unrewritten.
             start, end = span(node) if hasattr(node, "lineno") else (0, 0)
-            if any(s <= start and end <= e for s, e in covered):
-                return
             if isinstance(node, ast.JoinedStr):
                 if "\\" in segment(node):
                     body = self._joined_fstring_body(node, segment)
@@ -8820,14 +8834,12 @@ class DecompilerGeneric(DecompilerBase):
                     if quote is not None:
                         edits.append((start, end, f"f{quote}{body}{quote}"))
                     # Rebuilt or not, its text chunks are not standalone literals.
-                    covered.append((start, end))
                     return
             if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
                 seg = segment(node)
                 if "\\" in seg or (both_triples and "\n" in seg):
                     edits.append((start, end,
                                   self._backslash_free_constant(node.value, encoded=both_triples and "\\" not in seg)))
-                    covered.append((start, end))
                     return
             for child in ast.iter_child_nodes(node):
                 visit(child)
@@ -8861,10 +8873,10 @@ class DecompilerGeneric(DecompilerBase):
             if start < pos:             # overlapping edit: keep the first, drop the rest
                 continue
             pieces.append(raw[pos:start])
-            pieces.append(replacement.encode("utf-8"))
+            pieces.append(replacement.encode("utf-8", "surrogatepass"))
             pos = end
         pieces.append(raw[pos:])
-        return b"".join(pieces).decode("utf-8")
+        return b"".join(pieces).decode("utf-8", "surrogatepass")
 
     def _make_fstring_field(self, value: Any, conversion: str = "", spec: Any = None) -> _FStringField:
         """

@@ -196,6 +196,23 @@ class TestTransforms(unittest.TestCase):
                 self.assertEqual(ast.dump(ast.parse(pp.replace_leaked_tuples(text))),
                                  ast.dump(ast.parse(text)))
 
+    def test_tuple_like_text_inside_a_literal_is_not_searched(self):
+        # The multiline pattern's lazy suffix search was quadratic over
+        # tuple-like text inside one literal with no lambda to complete a
+        # match (2.4s for 2,000 repetitions); literal interiors are blanked
+        # before searching, so no search starts there.
+        import time
+
+        text = "x = " + repr(("\nx = ('class', 0)" + chr(12)) * 2000) + "\n"
+        start = time.perf_counter()
+        self.assertEqual(pp.replace_leaked_tuples(text), text)
+        self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_a_multiline_string_form_leak_is_still_replaced(self):
+        out = pp.replace_leaked_tuples("f = ('func',\n     'lambda x: x')\n")
+        self.assertEqual(
+            out, "# <genexpr/lambda \u2014 not reconstructable>\nf = None\n")
+
     def test_a_string_after_a_tokenize_error_is_left_alone(self):
         # Tokenizing stops at the indentation error, so the string after it
         # is invisible to the span scan; cleanup must not rewrite inside it.

@@ -868,6 +868,13 @@ class TestStarredSetDisplay(unittest.TestCase):
             # A folded newline-bearing constant holding a triple quote leaves
             # no outer quote that can wrap the field before 3.12.
             ('def f(v):\n    return f\'\'\'{"""\n""" + \'"""\'}' + "'''\n", (None,)),
+            # A rebuilt nested f-string keeps brace separation, or {{v}}
+            # would read as literal braces instead of a set interpolation,
+            # and keeps the parentheses a lambda or walrus field needs.
+            ("def f(v):\n    return f'''{f\"\"\"a\n{ {v} }b\"\"\"}'''\n", (7,)),
+            ("def f(v):\n    return f'''{f\"\"\"a\n{ {'k': v} }b\"\"\"}'''\n", (7,)),
+            ("def f(v):\n    return f'''{f\"\"\"a\n{(lambda: 1)()}b\"\"\"}'''\n", (7,)),
+            ("def f(v):\n    return f'''{f\"\"\"a\n{(w := v)}b\"\"\"}'''\n", (7,)),
         )
         for src, args in cases:
             out = decompile(src)
@@ -879,6 +886,78 @@ class TestStarredSetDisplay(unittest.TestCase):
                 results.append(ns["f"](*copy.deepcopy(args)))
             self.assertEqual(results[0], results[1],
                              f"{src} decompiled to:\n{out}")
+
+    def test_surrogate_constant_in_an_fstring_field(self):
+        # A lone surrogate cannot be written verbatim (the recovered source
+        # would not encode as UTF-8) nor built through shadowable map/chr.
+        # The constant only reaches a field from AST-compiled bytecode, as
+        # pre-3.12 source cannot spell it there.
+        import importlib.util
+        import marshal
+        import os
+        import tempfile
+
+        from pycrefine import get_decompiler
+
+        def decompile_ast(tree):
+            code = compile(ast.fix_missing_locations(tree), "<ast>", "exec")
+            fd, path = tempfile.mkstemp(suffix=".pyc")
+            os.close(fd)
+            try:
+                with open(path, "wb") as handle:
+                    handle.write(importlib.util.MAGIC_NUMBER)
+                    handle.write(b"\0" * 12)
+                    handle.write(marshal.dumps(code))
+                return get_decompiler(path).decompile()
+            finally:
+                os.unlink(path)
+
+        def function(args, value):
+            return ast.Module(
+                body=[ast.FunctionDef(
+                    name="f",
+                    args=ast.arguments(
+                        posonlyargs=[], args=[ast.arg(arg=a) for a in args],
+                        kwonlyargs=[], kw_defaults=[], defaults=[]),
+                    body=[ast.Return(value=ast.JoinedStr(values=[
+                        ast.FormattedValue(
+                            value=ast.Constant(value=value), conversion=-1)]))],
+                    decorator_list=[])],
+                type_ignores=[])
+
+        cases = (
+            (("map", "chr"), "\ud800\r", (None, None)),
+            (("v",), "\ud800\n", (7,)),
+            (("v",), "\ud800" + chr(12) + "\n", (7,)),
+        )
+        for args, value, call_args in cases:
+            tree = function(args, value)
+            namespace = {}
+            exec(compile(ast.fix_missing_locations(tree), "<ast>", "exec"),
+                 namespace)
+            expected = namespace["f"](*call_args)
+            out = decompile_ast(tree)
+            out.encode("utf-8")          # the recovered source must encode
+            namespace = {}
+            exec(compile(out, "<round-trip>", "exec"), namespace)
+            self.assertEqual(namespace["f"](*call_args), expected,
+                             f"{value!r} decompiled to:\n{out!r}")
+
+    def test_escaped_constant_after_a_column_zero_edit(self):
+        # Location-less nodes (comprehension, arguments) report span (0, 0);
+        # a guard keyed on covered spans skipped their children whenever an
+        # earlier edit started at column 0, leaving the backslash in place.
+        from pycrefine import Decompiler311Plus
+
+        dec = Decompiler311Plus(compile("pass", "<test>", "exec"),
+                                target_version=(3, 11))
+        value = "a" + chr(12) + "b\n'\"x"
+        for text in (
+                repr(value) + " + str([x for x in v if x == " + repr(value) + "])",
+                repr(value) + " + (lambda x=" + repr(value) + ": x)()"):
+            out = dec._fstring_field_text(text)
+            self.assertNotIn("\\", out)
+            compile("f'''{" + out + "}'''", "<test>", "eval")
 
     def test_nested_starred_keeps_construction_boundary(self):
         # The list finishes before a is hashed, so b() can enable a.__hash__.
