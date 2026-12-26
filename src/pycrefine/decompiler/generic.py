@@ -8760,25 +8760,33 @@ class DecompilerGeneric(DecompilerBase):
         except UnicodeEncodeError:      # lone surrogates have no UTF-8 form
             return f"''.join(map(chr, [{', '.join(str(ord(c)) for c in val)}]))"
 
-    def _fstring_field_text(self, text: str) -> str:
-        """*text* with any escaped string constant rewritten backslash-free before 3.12.
+    def _joined_fstring_body(self, node: ast.JoinedStr, segment) -> Optional[str]:
+        """The literal text and fields of a nested f-string, for triple-quoting it."""
+        pieces = []
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                if any(c in part.value for c in "\\\r\x00"):
+                    return None
+                pieces.append(part.value.replace("{", "{{").replace("}", "}}"))
+            elif isinstance(part, ast.FormattedValue):
+                field = segment(part.value)
+                if "\\" in field:
+                    return None
+                if part.conversion != -1:
+                    field += "!" + chr(part.conversion)
+                if part.format_spec is not None:
+                    spec = self._joined_fstring_body(part.format_spec, segment)
+                    if spec is None:
+                        return None
+                    field += ":" + spec
+                pieces.append("{" + field + "}")
+            else:
+                return None
+        return "".join(pieces)
 
-        An f-string replacement field could not contain a backslash before PEP 701, so the
-        ``repr()`` _format_val falls back to for a multiline constant holding a form feed,
-        a backslash or the like (#406) would not recompile there. A newline-bearing
-        constant in a field holding both triple quotes is rewritten too: no outer quote
-        can wrap it. Only the constants are rewritten; the rest of the expression is kept
-        as written. A nested f-string is rebuilt triple-quoted as a whole — before 3.12
-        its literal-text constants span the entire nested f-string, so replacing one as a
-        standalone literal would drop the interpolation.
-        """
-        both_triples = '"""' in text and "'''" in text
-        if self._supports("fstring_field_backslash") or ("\\" not in text and not (both_triples and "\n" in text)):
-            return text
-        try:
-            tree = ast.parse(text, mode="eval")
-        except SyntaxError:
-            return text
+
+    def _fstring_field_edits(self, text: str, tree: ast.Expression, both_triples: bool):
+        """(raw, edits) rewriting escaped constants and nested f-strings in a field."""
         lines = text.split("\n")
         starts = [0]
         for line in lines:
@@ -8793,30 +8801,6 @@ class DecompilerGeneric(DecompilerBase):
             start, end = span(node)
             return raw[start:end].decode("utf-8")
 
-        def joined_body(node: ast.JoinedStr) -> Optional[str]:
-            """The literal text and fields of a nested f-string, for triple-quoting it."""
-            pieces = []
-            for part in node.values:
-                if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                    if any(c in part.value for c in "\\\r\x00"):
-                        return None
-                    pieces.append(part.value.replace("{", "{{").replace("}", "}}"))
-                elif isinstance(part, ast.FormattedValue):
-                    field = segment(part.value)
-                    if "\\" in field:
-                        return None
-                    if part.conversion != -1:
-                        field += "!" + chr(part.conversion)
-                    if part.format_spec is not None:
-                        spec = joined_body(part.format_spec)
-                        if spec is None:
-                            return None
-                        field += ":" + spec
-                    pieces.append("{" + field + "}")
-                else:
-                    return None
-            return "".join(pieces)
-
         edits: List[Tuple[int, int, str]] = []
         covered: List[Tuple[int, int]] = []
 
@@ -8826,7 +8810,7 @@ class DecompilerGeneric(DecompilerBase):
                 return
             if isinstance(node, ast.JoinedStr):
                 if "\\" in segment(node):
-                    body = joined_body(node)
+                    body = self._joined_fstring_body(node, segment)
                     quote = None
                     if body is not None:
                         for candidate in ('"""', "'''"):
@@ -8849,6 +8833,28 @@ class DecompilerGeneric(DecompilerBase):
                 visit(child)
 
         visit(tree.body)
+        return raw, edits
+
+    def _fstring_field_text(self, text: str) -> str:
+        """*text* with any escaped string constant rewritten backslash-free before 3.12.
+
+        An f-string replacement field could not contain a backslash before PEP 701, so the
+        ``repr()`` _format_val falls back to for a multiline constant holding a form feed,
+        a backslash or the like (#406) would not recompile there. A newline-bearing
+        constant in a field holding both triple quotes is rewritten too: no outer quote
+        can wrap it. Only the constants are rewritten; the rest of the expression is kept
+        as written. A nested f-string is rebuilt triple-quoted as a whole — before 3.12
+        its literal-text constants span the entire nested f-string, so replacing one as a
+        standalone literal would drop the interpolation.
+        """
+        both_triples = '"""' in text and "'''" in text
+        if self._supports("fstring_field_backslash") or ("\\" not in text and not (both_triples and "\n" in text)):
+            return text
+        try:
+            tree = ast.parse(text, mode="eval")
+        except SyntaxError:
+            return text
+        raw, edits = self._fstring_field_edits(text, tree, both_triples)
         pieces = []
         pos = 0
         for start, end, replacement in sorted(edits):
