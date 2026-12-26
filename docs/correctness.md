@@ -18,7 +18,7 @@ highest rung it reaches; every rung implies the ones below it.
 | 1     | `syntax_error`    | Output does not parse (`ast.parse` fails)                               |
 | 2     | `compile_error`   | Output parses but the compiler rejects it (e.g. `'return' outside function`) |
 | 3     | `compiles`        | Output compiles to a code object                                         |
-| 4     | *behavior*        | Output behaves like the original. **Defined, not yet evaluated** (#77); reported as `"behavior": "not_evaluated"` |
+| 4     | *behavior*        | Output behaves like the original. The gate reports `"behavior": "not_evaluated"`; behaviour is evaluated by the [differential check](#differential-behavior-check) below |
 
 `source_error` is not on the ladder: it means the corpus *source* does not
 compile on the current interpreter, which says nothing about the decompiler.
@@ -181,8 +181,9 @@ supported version has passing entries in every category. A program that exposes 
 gets an issue before it gets a baseline entry. CI runs the check after the gate, on every
 Python version, and uploads the JSON report with the correctness report.
 
-Bytecode from 3.10 onwards can only be decompiled by the interpreter that wrote it, so each run covers
-the interpreter it runs under; `--python` runs the whole check under others in turn.
+Each run compiles the corpus with the interpreter it runs under, so it covers that
+version's bytecode; `--python` runs the whole check under others in turn. (Tested
+bytecode also reads cross-host, but the corpus sources are compiled fresh each run.)
 
 **Diagnostics.** Both tools decompile with diagnostics on (see
 [Diagnostics](usage.md#diagnostics)) and record, in the baseline, how many of each kind
@@ -292,29 +293,28 @@ The report (schema version 1) looks like this:
 `error.stage` is one of `decompile`, `syntax`, `compile`, `source` or
 `coherency`.
 
-## Baseline (October 2026)
+## Baseline (current committed baselines)
 
-Default corpus: 13 entries (7 sources, 6 `.pyc` fixtures) and 77 units.
+Default corpus: 19 entries (7 sources, 12 `.pyc` fixtures — `simple` and
+`comprehensive` for each tested version) and 77 units. In the committed baselines
+(`quality/baselines/py3.X.json`) every entry and every unit compiles, on every tested
+version:
 
-| Host Python | Entries compiling | Units compiling | Units AST-equal |
-|-------------|------------------:|----------------:|----------------:|
-| 3.9         | 9 / 13            | 77 / 77         | 58 / 77         |
-| 3.10        | 7 / 13            | 71 / 77         | 52 / 77         |
-| 3.11        | 7 / 13            | 73 / 77         | 52 / 77         |
-| 3.12        | 8 / 13            | 73 / 77         | 49 / 77         |
-| 3.13        | 9 / 13            | 75 / 77         | 52 / 77         |
-| 3.14        | 9 / 13            | 73 / 77         | 48 / 77         |
+| Host Python | Entries compiling | Units compiling |
+|-------------|------------------:|----------------:|
+| 3.9         | 19 / 19           | 77 / 77         |
+| 3.10        | 19 / 19           | 77 / 77         |
+| 3.11        | 19 / 19           | 77 / 77         |
+| 3.12        | 19 / 19           | 77 / 77         |
+| 3.13        | 19 / 19           | 77 / 77         |
+| 3.14        | 19 / 19           | 77 / 77         |
 
-The coherency composite for every source entry is 90% or higher on every
-version, including the entries that fail to compile.
+Compiling is not the same as correct: the differential check above is the behaviour
+measure, and [Limitations](limitations.md) lists the constructs known to come out
+wrong. There is no 3.15 baseline yet; recording one (with the remaining gaps filed) is
+part of [#419](https://github.com/sahebbiswas/pycrefine/issues/419), and this table gains
+a 3.15 row then.
 
-Main gaps visible in the baseline:
-
-* The foreign-version fixtures (`tests/fixtures/foreign_pyc`) decompile on every host, 3.9 to 3.14
-  (#89, #94); `tests/test_cross_host.py` compares each with a run under the Python that wrote it.
-* Some output compiles but behaves differently from the source, which the
-  ladder cannot see until behavioral testing lands (#77). Known cases:
-  `while True` with a conditional `break` (#96), and `if` decompiled as
-  `while` inside nested `with`/`for` (#97).
-* Some exception-handling and conditional constructs produce unparsable
-  output on 3.12 and 3.14 (`cannot assign to literal`, empty `except` bodies).
+The foreign-version fixtures (`tests/fixtures/foreign_pyc`) decompile on every host,
+3.9 to 3.14; `tests/test_cross_host.py` compares each with a run under the Python that
+wrote it. The 3.15 fixtures join them in #419.

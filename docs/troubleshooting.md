@@ -54,9 +54,10 @@ wheel (`pycrefine-X.Y.Z-py3-none-any.whl` from PyPI or a release) and run
 
 ### I need several Python versions
 
-You do not: bytecode from every tested version (3.9 to 3.14) is readable under any
-Python 3.9 or later; 3.15 bytecode is reconstructable but not yet tested and, for now,
-only reads under a 3.15 host, so one interpreter recovers a whole project. To compare with what the
+For tested bytecode, no: 3.9 to 3.14 files are readable under any Python 3.9 or later.
+3.15 bytecode is reconstructable but not yet tested and, for now, only reads under a
+3.15 host — so a project mixing 3.15 caches with older ones needs that 3.15 host (which
+also reads the older files) until [#419](https://github.com/sahebbiswas/pycrefine/issues/419). To compare with what the
 writing version's own `dis` shows, [uv](https://docs.astral.sh/uv/) downloads one on demand:
 `uvx --python 3.12 pycrefine file.pyc`; see
 [Getting started](getting-started.md#files-from-another-python-version).
@@ -86,8 +87,7 @@ nearest backend.
 If the file is not really from a future Python, it is not a `.pyc` file at all: a source
 file, a text file or a compressed archive also starts with four bytes that pycrefine reads
 as a magic number. Check that you passed the `.pyc` (usually in `__pycache__/`) and not
-the `.py` next to it. ([#153](https://github.com/sahebbiswas/pycrefine/issues/153) will
-make this message clearer.)
+the `.py` next to it.
 
 ### `Could not find valid marshal code object ... (Inferred version: Python 3.12)`
 
@@ -130,7 +130,7 @@ kind, the function and the instruction; the source near it should not be trusted
 ### `Error: strict mode: ...` (exit status 3)
 
 `--strict` found a diagnostic. Drop `--strict` to get the best-effort source with the
-diagnostics listed, or decompile under the Python version that wrote the file.
+diagnostics listed.
 
 ### `Error: cannot read ...: No such file or directory`
 
@@ -146,8 +146,7 @@ pycrefine hit a bug. The message ends with a pointer to the issue tracker. Run a
 ### `__main__.py: error: argument --beautification-level: invalid choice`
 
 The level must be `none`, `core` or `aggressive`; see
-[Command line](usage.md#beautification-levels). (The program shows up as `__main__.py`
-because of [#130](https://github.com/sahebbiswas/pycrefine/issues/130).)
+[Command line](usage.md#beautification-levels).
 
 ## The output is wrong or does not compile
 
@@ -168,15 +167,16 @@ python -m py_compile out.py && echo compiles
 | `('_with_info', ...)`, `('func', ...)` | internal placeholders that leaked into the output |
 | `# <genexpr/lambda — not reconstructable>` | a generator expression or `lambda` that could not be rebuilt |
 | `<func>(...)` or `_res` names in an `async def` on 3.9 | an `async` comprehension on 3.9 (reported as `unsupported_version_construct`) |
-| `if a < b:` followed by a stray `a < b` line | a chained comparison used as a value ([#154](https://github.com/sahebbiswas/pycrefine/issues/154)) |
-| `__annotations__['x'] = int` in a class | a variable annotation; the output raises `NameError` when it runs ([#173](https://github.com/sahebbiswas/pycrefine/issues/173)) |
+| `if a is b:` followed by a stray `a is b` line | a chained `is`/`is not`/`in` comparison used as a value ([#410](https://github.com/sahebbiswas/pycrefine/issues/410)) |
+| a function signature with no annotations | function annotations are dropped ([#85](https://github.com/sahebbiswas/pycrefine/issues/85)) |
 
 **What to do.**
 
 1. Check [Limitations](limitations.md): the construct may be a known gap with an open
    issue.
-2. If the bytecode is from Python 3.10 or 3.11, expect more problems: those versions are
-   only partly supported.
+2. If the bytecode is from Python 3.10, expect more problems: it is only partly
+   supported. 3.15 bytecode has its own known gaps (#414–#419); see
+   [Limitations](limitations.md).
 3. Try `--beautification-level none`. If that output is right, the tidy-up step is at
    fault, which is worth reporting.
 4. Narrow it down: compile a small file with just the suspicious function

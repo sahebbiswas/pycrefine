@@ -21,7 +21,8 @@ pycrefine path/to/__pycache__/settings.cpython-312.pyc -o settings.py
 python -m py_compile settings.py      # check that the result compiles
 ```
 
-Any Python 3.9 or later reads it, whichever version wrote the file; see
+Any Python 3.9 or later reads a 3.9–3.14 file, whichever version wrote it (3.15 files
+need a 3.15 host for now); see
 [Decompile files written by another Python version](#decompile-files-written-by-another-python-version).
 
 ## Recover a project from `__pycache__`
@@ -104,10 +105,11 @@ python -c "import sys; print(int.from_bytes(open(sys.argv[1], 'rb').read(2), 'li
 | 3531 | 3.12 |
 | 3571 | 3.13 |
 | 3627 | 3.14 |
+| 3666 | 3.15 (reconstructable, not yet tested; 3.15 host only) |
 | 3419 or lower | 3.8 or older (not supported) |
 
 Pre-release Pythons use numbers between these; pycrefine accepts the whole range of each
-version. If you try the wrong interpreter, pycrefine's error names the right one anyway.
+version. A version pycrefine does not support is refused with a message naming it.
 
 ## Decompile files written by another Python version
 

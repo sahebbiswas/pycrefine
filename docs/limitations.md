@@ -23,8 +23,9 @@ These change what the code does, or produce code that does not compile:
 | `match` / `case` | 3.10+ | a single `if` with the wrong condition | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
 | `async for` (and a comprehension with `async for`) on 3.9 | 3.9 | wrong code, with an `unsupported_version_construct` diagnostic | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
 | A conditional expression that is the whole condition of a `while` (`while (a if b else c):`), or one operand of `and`/`or` in it | all | the condition is rebuilt as nested `if` statements around the loop, so `b` is tested once instead of on every pass | [#292](https://github.com/sahebbiswas/pycrefine/issues/292) |
-| `try` nested at the very start of another `try` | 3.12, 3.14 | the outer `except` clauses attach to the inner `try` | [#169](https://github.com/sahebbiswas/pycrefine/issues/169) |
-| Some code in the test corpus | 3.12, 3.14 | output that does not parse | [#91](https://github.com/sahebbiswas/pycrefine/issues/91) |
+| `except*` (exception groups) | 3.11+ | the handler is dropped (a diagnostic is recorded) | [#388](https://github.com/sahebbiswas/pycrefine/issues/388) |
+| Function annotations (`def f(x: int) -> str`) | all | the annotations are dropped; class/module variable annotations are kept | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
+| Type parameters (`def f[T](x: T)`) | 3.12+ | the definition is not rebuilt (`f = <func>()`, with a diagnostic) | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
 
 Whenever the decompiler knows it is guessing, it records a diagnostic instead of staying
 silent: see [Diagnostics](usage.md#diagnostics). Constructs below that it cannot detect still
@@ -54,15 +55,17 @@ statements, and with `-OO` no docstrings either.
   PyInstaller or zip archives, decrypt protected bytecode, or read PyPy, Jython or
   Cython output. Files without a header can be fixed; see
   [Use cases](use-cases.md#decompile-a-pyc-without-a-header-pyinstaller-marshal-dumps).
-- **Silent gaps.** An instruction pycrefine does not know is skipped rather than reported.
+- **Silent gaps.** Places where the decompiler knows it is guessing carry a diagnostic
+  (see [Diagnostics](usage.md#diagnostics)), but constructs it cannot detect — `match`
+  above is one — still come out wrong without one.
   [Troubleshooting](troubleshooting.md#the-output-is-wrong-or-does-not-compile) lists the
-  signs to look for. [#79](https://github.com/sahebbiswas/pycrefine/issues/79) tracks
-  reporting them explicitly.
+  signs to look for.
 
 ## How the project measures this
 
 The test suite checks each construct it covers by running the original and the
 decompiled code and comparing what they do, on Python 3.9 to 3.14. The correctness gate
 (`quality/check_correctness.py`, described in [correctness.md](correctness.md)) decompiles
-a corpus on every pull request and fails if any file gets worse. Both run in CI on 3.9,
-3.12 and 3.14.
+a corpus on every pull request and fails if any file gets worse. Both gates run in CI on
+every tested version (3.9 to 3.14); 3.15 joins them with
+[#419](https://github.com/sahebbiswas/pycrefine/issues/419).

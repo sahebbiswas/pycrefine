@@ -65,7 +65,7 @@ Each diagnostic has a kind:
 | Exit status | When | Output |
 |---|---|---|
 | `0` | The file was decompiled. | The source on standard output, or `Decompiled output saved to OUTPUT` on standard error with `-o`. |
-| `1` | The file is not a `.pyc` pycrefine can read: wrong or unknown magic number, not a `.pyc` at all (source code, say), unsupported Python version, too short, or bytecode from 3.10+ under a different Python. | `Error: ...` on standard error, explaining why ([Troubleshooting](troubleshooting.md#error-messages)). |
+| `1` | The file is not a `.pyc` pycrefine can read: wrong or unknown magic number, not a `.pyc` at all (source code, say), unsupported Python version, too short, or 3.15 bytecode under a host other than 3.15 (no opcode table yet, #419). | `Error: ...` on standard error, explaining why ([Troubleshooting](troubleshooting.md#error-messages)). |
 | `1` | The file decompiled to nothing (for example an empty module). | `Warning: Decompiler returned no source code for INPUT` on standard error. |
 | `1` | `-o OUTPUT` could not be written. | `Error: Failed to save decompiled output to OUTPUT: ...` |
 | `1` | The input file cannot be read (missing, a directory, no permission). | `Error: cannot read INPUT: reason` on standard error. |
