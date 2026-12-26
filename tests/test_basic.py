@@ -887,6 +887,22 @@ class TestStarredSetDisplay(unittest.TestCase):
             self.assertEqual(results[0], results[1],
                              f"{src} decompiled to:\n{out}")
 
+    def test_nested_fstring_rebuilt_when_field_holds_both_triple_quotes(self):
+        # A backslash-free nested f-string whose field also holds the other
+        # triple quote: before 3.12 its literal chunks span the whole nested
+        # f-string, so rewriting a newline-bearing chunk as a standalone
+        # literal would drop the interpolation. It is rebuilt as a whole.
+        from pycrefine.decompiler.generic import DecompilerGeneric
+
+        dec = DecompilerGeneric(compile("", "<test>", "exec"),
+                                target_version=(3, 11))
+        field = "g(f\"\"\"a\n{v}b\"\"\", '''x''')"
+        self.assertEqual(dec._fstring_field_text(field), field)
+        # A bytes constant that can stand verbatim keeps its literal form
+        # (and identity across evaluations); one that cannot is built.
+        self.assertEqual(dec._backslash_free_constant(b"a\nb"), 'b"""a\nb"""')
+        self.assertIn("fromhex", dec._backslash_free_constant(b"a\x0cb\n"))
+
     def test_surrogate_constant_in_an_fstring_field(self):
         # A lone surrogate cannot be written verbatim (the recovered source
         # would not encode as UTF-8) nor built through shadowable map/chr.

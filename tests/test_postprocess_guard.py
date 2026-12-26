@@ -208,6 +208,28 @@ class TestTransforms(unittest.TestCase):
         self.assertEqual(pp.replace_leaked_tuples(text), text)
         self.assertLess(time.perf_counter() - start, 1.0)
 
+    def test_a_lambda_marker_is_not_borrowed_from_a_later_statement(self):
+        # Masking literal interiors must not create a marker ("'lambdax'")
+        # nor let a one-line leak borrow a genuine marker and closing
+        # delimiter from the next statement, deleting it too.
+        for text in ("c = ('class', 'C', 1)\nprint('lambdax')\n",
+                     "c = ('class', 'C', 1)\nprint('lambda x')\n"):
+            with self.subTest(text=text):
+                out = pp.replace_leaked_tuples(text)
+                self.assertIn("print(", out)
+                ast.parse(out)
+
+    def test_a_long_literal_is_not_a_whitespace_run_to_scan(self):
+        # Masking with spaces made the multiline pattern's leading indent
+        # scan backtrack quadratically over one long literal whenever any
+        # lambda survived masking elsewhere (0.48s at this size).
+        import time
+
+        text = "x = " + repr("!" * 7999 + "?") + "\nprint('lambda x')\n"
+        start = time.perf_counter()
+        self.assertEqual(pp.replace_leaked_tuples(text), text)
+        self.assertLess(time.perf_counter() - start, 1.0)
+
     def test_a_multiline_string_form_leak_is_still_replaced(self):
         out = pp.replace_leaked_tuples("f = ('func',\n     'lambda x: x')\n")
         self.assertEqual(

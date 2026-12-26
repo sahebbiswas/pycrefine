@@ -697,12 +697,16 @@ def _masked_for_leak_search(text, spans, protected_from):
     """*text* with literal interiors blanked, for the multiline leak search.
 
     Same length, newlines and quotes kept, the 'func'/'class' tag itself
-    kept, and lambda keywords inside literals kept so a genuine string-form
-    leak can still complete its match. The assignment head inside a literal
-    stays blanked, so no search starts there: the pattern's lazy suffix
-    search was quadratic over tuple-like text inside one literal with no
-    lambda to complete a match. A match span in the copy is the same span
-    in the original.
+    kept, and genuine lambda markers inside literals kept so a genuine
+    string-form leak can still complete its match. Everything else becomes
+    a NUL, not a space: a long masked literal must not become a whitespace
+    run for the pattern's leading indent to scan, and masking the character
+    after "lambda" must not create a marker the original did not have
+    ("'lambdax'" is not a leak). The assignment head inside a literal stays
+    masked, so no search starts there: the pattern's lazy suffix search was
+    quadratic over tuple-like text inside one literal with no lambda to
+    complete a match. A match span in the copy is the same span in the
+    original.
     """
     masked = list(text)
     for start, end in spans:
@@ -710,14 +714,15 @@ def _masked_for_leak_search(text, spans, protected_from):
             continue
         for index in range(start, end):
             if masked[index] not in "\n'\"":
-                masked[index] = " "
-        for keyword in re.finditer(r"def\s+<lambda>|lambda", text[start:end]):
-            for index in range(start + keyword.start(), start + keyword.end()):
+                masked[index] = "\x00"
+        for keyword in re.finditer(r"def\s+<lambda>|lambda(?=\s)", text[start:end]):
+            stop = keyword.end() + (1 if keyword.group(0) == "lambda" else 0)
+            for index in range(start + keyword.start(), start + stop):
                 masked[index] = text[index]
     if protected_from is not None:
         for index in range(protected_from, len(masked)):
             if masked[index] != "\n":
-                masked[index] = " "
+                masked[index] = "\x00"
     return "".join(masked)
 
 
@@ -753,16 +758,34 @@ def replace_leaked_tuples(text: str) -> str:
 
     masked_text = _masked_for_leak_search(text, spans, protected_from)
     if "lambda" in masked_text:
-        pieces, pos = [], 0
-        for match in re.finditer(
-                r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
-                r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
-                masked_text, flags=re.MULTILINE | re.DOTALL):
-            if match.start() < pos or in_string(match.start(2)):
+        pattern = re.compile(
+            r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
+            r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
+            flags=re.MULTILINE | re.DOTALL)
+        pieces, pos, search_from = [], 0, 0
+        while True:
+            match = pattern.search(masked_text, search_from)
+            if match is None:
+                break
+            # The marker must belong to this statement: if the tuple already
+            # closed before it, the match borrowed the marker (and the
+            # closing delimiter) from a later statement, and replacing the
+            # whole span would delete that statement too. Literal interiors
+            # are masked, so parentheses counted here are code parentheses.
+            marker = re.search(r"def\s+<lambda>|lambda\s",
+                               masked_text[match.start():match.end()])
+            depth = 0
+            closed = False
+            opening = masked_text.index("(", match.start())
+            for char in masked_text[opening:match.start() + marker.start()]:
+                depth += (char == "(") - (char == ")")
+                closed = closed or depth == 0
+            if closed or in_string(match.start(2)):
+                search_from = match.start() + 1
                 continue
             pieces.append(text[pos:match.start()])
             pieces.append(_leak_replacement(match))
-            pos = match.end()
+            pos = search_from = match.end()
         pieces.append(text[pos:])
         text = "".join(pieces)
     refresh()

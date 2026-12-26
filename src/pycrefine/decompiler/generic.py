@@ -8750,6 +8750,15 @@ class DecompilerGeneric(DecompilerBase):
         form, for a field that already holds both triple quotes.
         """
         if isinstance(val, bytes):
+            # A verbatim triple-quoted literal where one compiles back to
+            # exactly *val* also keeps the constant's identity across
+            # evaluations, which a fromhex() call would not.
+            if not encoded and b"\\" not in val \
+                    and all(32 <= byte < 127 or byte in (9, 10) for byte in val):
+                text = val.decode("ascii")
+                for quote in ('"""', "'''"):
+                    if quote not in text and not text.endswith(quote[0]):
+                        return f"b{quote}{text}{quote}"
             return f"b''.fromhex('{val.hex()}')"
         # A lone surrogate cannot be written verbatim either: the recovered
         # source could not be encoded as UTF-8 at all.
@@ -8774,28 +8783,44 @@ class DecompilerGeneric(DecompilerBase):
                     return None
                 pieces.append(part.value.replace("{", "{{").replace("}", "}}"))
             elif isinstance(part, ast.FormattedValue):
-                field = segment(part.value)
-                if "\\" in field:
+                field = self._joined_fstring_field(part, segment)
+                if field is None:
                     return None
-                # The span omits grouping parentheses, which a lambda, walrus
-                # or yield needs inside a field; a leading brace needs the
-                # spacing _make_fstring_field uses, or {{v}} reads as literal
-                # braces instead of a set interpolation.
-                if isinstance(part.value, (ast.Lambda, ast.NamedExpr, ast.Yield, ast.YieldFrom)):
-                    field = f"({field})"
-                elif field.startswith("{"):
-                    field = f" {field} "
-                if part.conversion != -1:
-                    field += "!" + chr(part.conversion)
-                if part.format_spec is not None:
-                    spec = self._joined_fstring_body(part.format_spec, segment)
-                    if spec is None:
-                        return None
-                    field += ":" + spec
                 pieces.append("{" + field + "}")
             else:
                 return None
         return "".join(pieces)
+
+    def _joined_fstring_field(self, part: ast.FormattedValue, segment) -> Optional[str]:
+        """One field of a rebuilt nested f-string, or None to leave it alone."""
+        field = segment(part.value)
+        if "\\" in field:
+            return None
+        # Before 3.10 the spans inside a JoinedStr can point at the wrong
+        # text; rebuilding from one would silently change the field. Bail
+        # (leaving the original) unless the segment parses back to the
+        # same expression.
+        try:
+            if ast.dump(ast.parse(f"({field})", mode="eval").body) != ast.dump(part.value):
+                return None
+        except SyntaxError:
+            return None
+        # The span omits grouping parentheses, which a lambda, walrus or
+        # yield needs inside a field; a leading brace needs the spacing
+        # _make_fstring_field uses, or {{v}} reads as literal braces
+        # instead of a set interpolation.
+        if isinstance(part.value, (ast.Lambda, ast.NamedExpr, ast.Yield, ast.YieldFrom)):
+            field = f"({field})"
+        elif field.startswith("{"):
+            field = f" {field} "
+        if part.conversion != -1:
+            field += "!" + chr(part.conversion)
+        if part.format_spec is not None:
+            spec = self._joined_fstring_body(part.format_spec, segment)
+            if spec is None:
+                return None
+            field += ":" + spec
+        return field
 
 
     def _fstring_field_edits(self, text: str, tree: ast.Expression, both_triples: bool):
@@ -8823,7 +8848,7 @@ class DecompilerGeneric(DecompilerBase):
             # leaving escaped constants in their children unrewritten.
             start, end = span(node) if hasattr(node, "lineno") else (0, 0)
             if isinstance(node, ast.JoinedStr):
-                if "\\" in segment(node):
+                if "\\" in segment(node) or (both_triples and "\n" in segment(node)):
                     body = self._joined_fstring_body(node, segment)
                     quote = None
                     if body is not None:
