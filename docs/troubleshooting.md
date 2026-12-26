@@ -54,8 +54,9 @@ wheel (`pycrefine-X.Y.Z-py3-none-any.whl` from PyPI or a release) and run
 
 ### I need several Python versions
 
-You do not: bytecode from every supported version (3.9 to 3.14) is readable under any
-Python 3.9 or later, so one interpreter recovers a whole project. To compare with what the
+You do not: bytecode from every tested version (3.9 to 3.14) is readable under any
+Python 3.9 or later; 3.15 bytecode is reconstructable but not yet tested and, for now,
+only reads under a 3.15 host, so one interpreter recovers a whole project. To compare with what the
 writing version's own `dis` shows, [uv](https://docs.astral.sh/uv/) downloads one on demand:
 `uvx --python 3.12 pycrefine file.pyc`; see
 [Getting started](getting-started.md#files-from-another-python-version).
@@ -75,10 +76,10 @@ This is typical for files extracted from PyInstaller archives or written with
 `marshal.dump`. Add a header and try again; see
 [Use cases](use-cases.md#decompile-a-pyc-without-a-header-pyinstaller-marshal-dumps).
 
-### `Invalid or unsupported Python magic number ... appears to be from Python 3.15+` (or `3.8`, `3.7`, ...)
+### `Invalid or unsupported Python magic number ... appears to be from Python 3.16+` (or `3.8`, `3.7`, ...)
 
 The message names the Python the file seems to come from and the versions pycrefine supports
-(3.9 to 3.14). A Python newer or older than that is refused instead of being decompiled with the
+(3.9 to 3.15). A Python newer or older than that is refused instead of being decompiled with the
 nearest backend.
 
 
