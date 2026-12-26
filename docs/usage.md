@@ -99,7 +99,8 @@ Raises:
 - `OSError` (such as `FileNotFoundError`) if the file cannot be read.
 - `ValueError` if it is not a `.pyc` file pycrefine supports. The message is the one the
   command prints after `Error:`, and names the Python version to use when that is the
-  problem.
+  problem. That includes a Python 3.15 file on another host: 3.15 bytecode is only
+  read under a 3.15 interpreter for now, and the refusal happens here, at load time.
 
 ### `decompiler.decompile()`
 

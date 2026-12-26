@@ -22,6 +22,12 @@ UNSUPPORTED = [
     ("type_parameters", (3, 12), None,
      "def f[T](x: T) -> T:\n    return x\n",
      dg.UNSUPPORTED_VERSION_CONSTRUCT),
+    ("lazy_import", (3, 15), None,
+     "lazy import os\n",
+     dg.UNSUPPORTED_VERSION_CONSTRUCT),
+    ("lazy_from_import", (3, 15), None,
+     "lazy from os import path\n",
+     dg.UNSUPPORTED_VERSION_CONSTRUCT),
 ]
 
 CLEAN = [

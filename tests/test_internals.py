@@ -109,10 +109,19 @@ class TestDecompilerDispatch(unittest.TestCase):
         """Python 3.15 magic range -> Decompiler314 (reconstructable, #413).
 
         No 3.15 fixture yet (#419); the 3.14 payload parses under the 3.15 row,
-        which is enough to prove routing. Decompiling it cross-host still fails
-        cleanly with ``no opcode data for Python 3.15``.
+        which is enough to prove routing on a 3.15 host. Another host is refused
+        by ``get_decompiler`` itself, before any decompilation is attempted.
         """
-        self._check_version_dispatch(3666, "314", "Decompiler314")
+        if sys.version_info[:2] == (3, 15):
+            self._check_version_dispatch(3666, "314", "Decompiler314")
+            return
+        pyc = self._make_pyc_with_magic(3666, "314")
+        try:
+            with self.assertRaisesRegex(ValueError, "can only be read under Python 3.15"):
+                get_decompiler(pyc)
+        finally:
+            if os.path.exists(pyc):
+                os.unlink(pyc)
 
     def test_magic_to_version(self):
         from pycrefine import _get_python_version_from_magic as v

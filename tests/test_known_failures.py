@@ -23,9 +23,89 @@ def _test_exists(node_id):
 NODE_ID = r"^tests/test_\w+\.py::\w+::test_\w+$"
 
 
+def _numeric_case_values(param, tree):
+    """The integer values *param* is generated with in *tree*.
+
+    Recognises an enclosing ``for i, ... in enumerate(SEQUENCE)`` feeding
+    ``subTest(param=i)`` (SEQUENCE a list/tuple literal, or a name assigned one),
+    ``for i in range(N)``, and literal ``subTest(param=N)`` values. Anything else
+    generates no known values, so a
+    mistyped numeric entry fails validation instead of passing on the mere
+    presence of ``param=`` in the source.
+    """
+    lengths = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, (ast.List, ast.Tuple)):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    lengths[target.id] = len(node.value.elts)
+
+    def sequence_length(node):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return len(node.elts)
+        if isinstance(node, ast.Name):
+            return lengths.get(node.id)
+        return None
+
+    def constant_int(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+                and not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            value = constant_int(node.operand)
+            return -value if value is not None else None
+        return None
+
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def generated_by(loop):
+        call = loop.iter
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or not call.args:
+            return ()
+        if call.func.id == "enumerate":
+            length = sequence_length(call.args[0])
+            start = constant_int(call.args[1]) if len(call.args) > 1 else 0
+            if length is not None and start is not None:
+                return range(start, start + length)
+        elif call.func.id == "range" and len(call.args) == 1:
+            stop = constant_int(call.args[0])
+            if stop is not None:
+                return range(stop)
+        return ()
+
+    values = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) \
+                or node.func.attr != "subTest":
+            continue
+        for keyword in node.keywords:
+            if keyword.arg != param:
+                continue
+            value = constant_int(keyword.value)
+            if value is not None:
+                values.add(value)
+                continue
+            if not isinstance(keyword.value, ast.Name):
+                continue
+            # The parameter is often fed by a differently named loop variable:
+            # ``for i, source in enumerate(CLEAN): with self.subTest(case=i):``.
+            # Only a loop enclosing this subTest call generates its values.
+            ancestor = parents.get(node)
+            while ancestor is not None:
+                if isinstance(ancestor, (ast.For, ast.comprehension)):
+                    target = ancestor.target
+                    first = target.elts[0] if isinstance(target, ast.Tuple) and target.elts else target
+                    if isinstance(first, ast.Name) and first.id == keyword.value.id:
+                        values.update(generated_by(ancestor))
+                        break
+                ancestor = parents.get(ancestor)
+    return values
+
+
 def _case_in_source(name, source):
     """True when a known-failure case key names a subTest value present in *source*."""
-    strings = {node.value for node in ast.walk(ast.parse(source))
+    tree = ast.parse(source)
+    strings = {node.value for node in ast.walk(tree)
                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
     if name.startswith("msg:"):
         return name[4:] in strings
@@ -37,6 +117,8 @@ def _case_in_source(name, source):
             return False
         if isinstance(value, str):
             return value in strings
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value in _numeric_case_values(param, tree)
         return f"{param}=" in source
     return name in strings
 
@@ -93,6 +175,13 @@ class TestKnownFailures(unittest.TestCase):
                     with self.subTest(version=tag, test=node_id, case=name):
                         self.assertTrue(_case_in_source(name, source),
                                         f"{name} is not a case in {node_id.split('::')[0]}")
+
+    def test_numeric_case_must_be_a_generated_value(self):
+        """``case=999`` must not pass just because the source contains ``case=``."""
+        source = (ROOT / "tests/test_diagnostic_constructs.py").read_text(encoding="utf-8")
+        self.assertTrue(_case_in_source("case=4", source))
+        self.assertFalse(_case_in_source("case=999", source))
+        self.assertFalse(_case_in_source("case=-1", source))
 
     def test_each_test_and_case_is_listed_once_per_version(self):
         """A test or case belongs to one issue per version, so fixing the issue removes the entry."""

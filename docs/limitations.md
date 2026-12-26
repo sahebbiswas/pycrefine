@@ -26,6 +26,7 @@ These change what the code does, or produce code that does not compile:
 | `except*` (exception groups) | 3.11+ | the handler is dropped (a diagnostic is recorded) | [#388](https://github.com/sahebbiswas/pycrefine/issues/388) |
 | Function annotations (`def f(x: int) -> str`) | all | the annotations are dropped; class/module variable annotations are kept | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
 | Type parameters (`def f[T](x: T)`) | 3.12+ | the definition is not rebuilt (`f = <func>()`, with a diagnostic) | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
+| Lazy imports (`lazy import x`, `lazy from x import y`) | 3.15 | an ordinary eager import, with an `unsupported_version_construct` diagnostic (strict mode refuses) | [#417](https://github.com/sahebbiswas/pycrefine/issues/417) |
 
 Whenever the decompiler knows it is guessing, it records a diagnostic instead of staying
 silent: see [Diagnostics](usage.md#diagnostics). Constructs below that it cannot detect still
