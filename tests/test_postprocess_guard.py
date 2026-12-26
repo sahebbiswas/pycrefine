@@ -196,6 +196,12 @@ class TestTransforms(unittest.TestCase):
                 self.assertEqual(ast.dump(ast.parse(pp.replace_leaked_tuples(text))),
                                  ast.dump(ast.parse(text)))
 
+    def test_a_string_after_a_tokenize_error_is_left_alone(self):
+        # Tokenizing stops at the indentation error, so the string after it
+        # is invisible to the span scan; cleanup must not rewrite inside it.
+        text = "if x:\n        a = 1\n    b = \"x = ('class', 0)\"\n"
+        self.assertEqual(pp.replace_leaked_tuples(text), text)
+
     def test_replace_stray_lambda_def(self):
         out = pp.replace_leaked_tuples("def <lambda>(x):\n    a = 1\n\n    return x\ny = 1")
         self.assertIn("not reconstructable", out)

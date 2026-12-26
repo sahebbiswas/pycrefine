@@ -859,6 +859,15 @@ class TestStarredSetDisplay(unittest.TestCase):
             ("def f(v):\n    return f'''{v(\"\"\"a" + ff + "b\n'\"x\"\"\")}'''\n",
              (lambda s: s,)),
             ("def f(v):\n    return f'''{b\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+            # The construction looks up no name in the recovered scope, so a
+            # parameter called bytes cannot change the constant.
+            ("def f(bytes):\n    return f'''{b\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+            # A nested f-string's text chunks are not standalone literals:
+            # replacing one would drop the interpolation.
+            ("def f(v):\n    return f'''{f\"\"\"a\n{v}b\"\"\"}'''\n", (7,)),
+            # A folded newline-bearing constant holding a triple quote leaves
+            # no outer quote that can wrap the field before 3.12.
+            ('def f(v):\n    return f\'\'\'{"""\n""" + \'"""\'}' + "'''\n", (None,)),
         )
         for src, args in cases:
             out = decompile(src)

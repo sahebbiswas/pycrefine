@@ -1,6 +1,7 @@
 """Text-level post-processing of decompiled source (imports, parentheses, elif flattening)."""
 import ast
 import io
+from bisect import bisect_right
 import re
 import tokenize
 from typing import Callable, FrozenSet, List, NamedTuple, Optional, Set, Tuple
@@ -665,24 +666,31 @@ def _leak_replacement(match: "re.Match") -> str:
             f"{match.group(1)}{match.group(2)} = None")
 
 
-def _string_literal_spans(text: str) -> List[Tuple[int, int]]:
+def _string_literal_spans(text: str) -> Tuple[List[Tuple[int, int]], Optional[int]]:
     """Character spans of the string literals in *text* (f-string literal text included on 3.12+).
 
     Tokens collected before a tokenize error are kept: the output being cleaned up may not
-    parse, but a string that did tokenize is still a string.
+    parse, but a string that did tokenize is still a string. The second value is where
+    tokenizing stopped, if it did: nothing from there on is known not to be a string, so
+    cleanup leaves it alone rather than rewrite a literal it could not see.
     """
     offsets = [0]
     for line in text.split("\n"):
         offsets.append(offsets[-1] + len(line) + 1)
     spans = []
+    protected_from: Optional[int] = None
+    last_end = 0
     try:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            last_end = offsets[tok.end[0] - 1] + tok.end[1]
             if tok.type == tokenize.STRING or tokenize.tok_name.get(tok.type) == "FSTRING_MIDDLE":
-                spans.append((offsets[tok.start[0] - 1] + tok.start[1],
-                              offsets[tok.end[0] - 1] + tok.end[1]))
-    except (tokenize.TokenError, IndentationError, SyntaxError):
-        pass
-    return spans
+                spans.append((offsets[tok.start[0] - 1] + tok.start[1], last_end))
+    except tokenize.TokenError as exc:
+        row = exc.args[1][0] if len(exc.args) > 1 and exc.args[1] else None
+        protected_from = offsets[row - 1] if row and row <= len(offsets) - 1 else last_end
+    except (IndentationError, SyntaxError) as exc:
+        protected_from = offsets[exc.lineno - 1] if exc.lineno and exc.lineno <= len(offsets) - 1 else last_end
+    return spans, protected_from
 
 
 def replace_leaked_tuples(text: str) -> str:
@@ -694,10 +702,20 @@ def replace_leaked_tuples(text: str) -> str:
     A match that starts inside a string literal is the string's content, not a leak: a one-line
     ``repr()`` of a value holding ``x = ('class', 0)`` (#406) must keep its value.
     """
-    spans = _string_literal_spans(text)
+    spans, protected_from = _string_literal_spans(text)
+    starts = [start for start, _end in spans]
+
+    def refresh() -> None:
+        # Each pass may shift offsets, so the spans are recomputed between passes.
+        nonlocal spans, protected_from, starts
+        spans, protected_from = _string_literal_spans(text)
+        starts = [start for start, _end in spans]
 
     def in_string(pos: int) -> bool:
-        return any(start <= pos < end for start, end in spans)
+        if protected_from is not None and pos >= protected_from:
+            return True
+        index = bisect_right(starts, pos) - 1
+        return index >= 0 and pos < spans[index][1]
 
     def leak(match: "re.Match") -> str:
         return match.group(0) if in_string(match.start(2)) else _leak_replacement(match)
@@ -706,10 +724,9 @@ def replace_leaked_tuples(text: str) -> str:
         r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',\s*.*?(?:def\s+<lambda>|lambda\s).*?"
         r"(?:\n\1\)|'\)|\"\)|\"\"\"\)|'''\))\)?",
         leak, text, flags=re.MULTILINE | re.DOTALL)
-    # Each pass may shift offsets, so the spans are recomputed between passes.
-    spans = _string_literal_spans(text)
+    refresh()
     text = re.sub(r"([ \t]*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\('(func|class)',[^\n]*", leak, text)
-    spans = _string_literal_spans(text)
+    refresh()
 
     def stray(match: "re.Match") -> str:
         if in_string(match.start() + match.group(0).find("def")):
