@@ -1494,9 +1494,17 @@ class DecompilerGeneric(DecompilerBase):
                             return shorthand
                         break
         if isinstance(val, str) and "\n" in val:
-            if '"""' in val:
-                return f"'''{val}'''"
-            return f'"""{val}"""'
+            # A triple-quoted literal keeps the text as written only when it
+            # compiles back to exactly val, as in _docstring_literal: a raw
+            # carriage return reads back as a newline (source newline
+            # translation), a backslash escapes what follows (or the closing
+            # quotes), a NUL cannot appear in source at all, and a trailing
+            # quote merges with the closing delimiter. repr() escapes all
+            # of those, so fall back to it (#406).
+            printable = all(c.isprintable() or c in "\n\t" for c in val)
+            for quote in ('"""', "'''"):
+                if printable and "\\" not in val and quote not in val and not val.endswith(quote[0]):
+                    return quote + val + quote
         return _const_repr(val)
 
     def _has_exception_handler(self) -> bool:
@@ -3553,7 +3561,8 @@ class DecompilerGeneric(DecompilerBase):
                         p = p_val.piece if isinstance(p_val, _FStringField) else self._format_fstring_part(str(p_val))
                         parts.insert(0, p)
                 res = "".join(parts)
-                mini_stack.append(_FString(f'f"{res}"', res))
+                quote = self._fstring_quote(res) if '"' in res or "\n" in res else '"'
+                mini_stack.append(_FString(f"f{quote}{res}{quote}", res))
             elif op in ("BUILD_MAP", "BUILD_CONST_KEY_MAP"):
                 count = int(ins.arg) if ins.arg is not None else 0
                 pop_cnt = (count * 2) if op == "BUILD_MAP" else (count + 1)
@@ -8715,21 +8724,166 @@ class DecompilerGeneric(DecompilerBase):
 
     @staticmethod
     def _fstring_quote(piece: str) -> str:
-        """The quote that lets *piece* stand alone as an f-string before 3.12 (no quote reuse inside a field)."""
-        for quote in ('"', "'"):
-            if quote not in piece:
-                return quote
+        """The quote that lets *piece* stand alone as an f-string before 3.12 (no quote reuse inside a field).
+
+        A piece holding a newline (a triple-quoted constant in the field) needs a triple
+        quote of its own there, whatever quotes the piece itself avoids.
+        """
+        if "\n" not in piece:
+            for quote in ('"', "'"):
+                if quote not in piece:
+                    return quote
         for quote in ('"""', "'''"):
             if quote not in piece and not piece.endswith(quote[0]):
                 return quote
         return '"'
+
+    @staticmethod
+    def _backslash_free_constant(val: Any, encoded: bool = False) -> str:
+        """A string or bytes constant written without a backslash, for a pre-3.12 f-string field.
+
+        A triple-quoted literal keeps the text verbatim when that compiles back to exactly
+        *val* (no backslash, carriage return or NUL in it, the chosen quote absent, no
+        trailing quote); anything else is built from its hex form. The construction looks
+        up no name in the recovered program's scope, so a parameter called ``bytes``,
+        ``map`` or ``chr`` cannot change the constant's value. *encoded* forces the hex
+        form, for a field that already holds both triple quotes.
+        """
+        if isinstance(val, bytes):
+            return f"b''.fromhex('{val.hex()}')"
+        # A lone surrogate cannot be written verbatim either: the recovered
+        # source could not be encoded as UTF-8 at all.
+        if not encoded and "\\" not in val and "\r" not in val and "\x00" not in val \
+                and not any(0xD800 <= ord(c) <= 0xDFFF for c in val):
+            for quote in ('"""', "'''"):
+                if quote not in val and not val.endswith(quote[0]):
+                    return quote + val + quote
+        try:
+            return f"b''.fromhex('{val.encode('utf-8').hex()}').decode()"
+        except UnicodeEncodeError:      # lone surrogates round-trip via surrogatepass
+            hex_form = val.encode("utf-8", "surrogatepass").hex()
+            return f"b''.fromhex('{hex_form}').decode('utf-8', 'surrogatepass')"
+
+    def _joined_fstring_body(self, node: ast.JoinedStr, segment) -> Optional[str]:
+        """The literal text and fields of a nested f-string, for triple-quoting it."""
+        pieces = []
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                if any(c in part.value for c in "\\\r\x00") \
+                        or any(0xD800 <= ord(c) <= 0xDFFF for c in part.value):
+                    return None
+                pieces.append(part.value.replace("{", "{{").replace("}", "}}"))
+            elif isinstance(part, ast.FormattedValue):
+                field = segment(part.value)
+                if "\\" in field:
+                    return None
+                # The span omits grouping parentheses, which a lambda, walrus
+                # or yield needs inside a field; a leading brace needs the
+                # spacing _make_fstring_field uses, or {{v}} reads as literal
+                # braces instead of a set interpolation.
+                if isinstance(part.value, (ast.Lambda, ast.NamedExpr, ast.Yield, ast.YieldFrom)):
+                    field = f"({field})"
+                elif field.startswith("{"):
+                    field = f" {field} "
+                if part.conversion != -1:
+                    field += "!" + chr(part.conversion)
+                if part.format_spec is not None:
+                    spec = self._joined_fstring_body(part.format_spec, segment)
+                    if spec is None:
+                        return None
+                    field += ":" + spec
+                pieces.append("{" + field + "}")
+            else:
+                return None
+        return "".join(pieces)
+
+
+    def _fstring_field_edits(self, text: str, tree: ast.Expression, both_triples: bool):
+        """(raw, edits) rewriting escaped constants and nested f-strings in a field."""
+        lines = text.split("\n")
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line.encode("utf-8", "surrogatepass")) + 1)
+        raw = text.encode("utf-8", "surrogatepass")
+
+        def span(node: Any) -> Tuple[int, int]:
+            return (starts[node.lineno - 1] + node.col_offset,
+                    starts[node.end_lineno - 1] + node.end_col_offset)
+
+        def segment(node: Any) -> str:
+            start, end = span(node)
+            return raw[start:end].decode("utf-8", "surrogatepass")
+
+        edits: List[Tuple[int, int, str]] = []
+
+        def visit(node: ast.AST) -> None:
+            # No covered-span guard: an edited node returns without descending,
+            # and location-less nodes (comprehension, arguments) would report
+            # span (0, 0) and be skipped whenever an edit starts at column 0,
+            # leaving escaped constants in their children unrewritten.
+            start, end = span(node) if hasattr(node, "lineno") else (0, 0)
+            if isinstance(node, ast.JoinedStr):
+                if "\\" in segment(node):
+                    body = self._joined_fstring_body(node, segment)
+                    quote = None
+                    if body is not None:
+                        for candidate in ('"""', "'''"):
+                            if candidate not in body and not body.endswith(candidate[0]):
+                                quote = candidate
+                                break
+                    if quote is not None:
+                        edits.append((start, end, f"f{quote}{body}{quote}"))
+                    # Rebuilt or not, its text chunks are not standalone literals.
+                    return
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                seg = segment(node)
+                if "\\" in seg or (both_triples and "\n" in seg):
+                    edits.append((start, end,
+                                  self._backslash_free_constant(node.value, encoded=both_triples and "\\" not in seg)))
+                    return
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+        visit(tree.body)
+        return raw, edits
+
+    def _fstring_field_text(self, text: str) -> str:
+        """*text* with any escaped string constant rewritten backslash-free before 3.12.
+
+        An f-string replacement field could not contain a backslash before PEP 701, so the
+        ``repr()`` _format_val falls back to for a multiline constant holding a form feed,
+        a backslash or the like (#406) would not recompile there. A newline-bearing
+        constant in a field holding both triple quotes is rewritten too: no outer quote
+        can wrap it. Only the constants are rewritten; the rest of the expression is kept
+        as written. A nested f-string is rebuilt triple-quoted as a whole — before 3.12
+        its literal-text constants span the entire nested f-string, so replacing one as a
+        standalone literal would drop the interpolation.
+        """
+        both_triples = '"""' in text and "'''" in text
+        if self._supports("fstring_field_backslash") or ("\\" not in text and not (both_triples and "\n" in text)):
+            return text
+        try:
+            tree = ast.parse(text, mode="eval")
+        except SyntaxError:
+            return text
+        raw, edits = self._fstring_field_edits(text, tree, both_triples)
+        pieces = []
+        pos = 0
+        for start, end, replacement in sorted(edits):
+            if start < pos:             # overlapping edit: keep the first, drop the rest
+                continue
+            pieces.append(raw[pos:start])
+            pieces.append(replacement.encode("utf-8", "surrogatepass"))
+            pos = end
+        pieces.append(raw[pos:])
+        return b"".join(pieces).decode("utf-8", "surrogatepass")
 
     def _make_fstring_field(self, value: Any, conversion: str = "", spec: Any = None) -> _FStringField:
         """
         The field ``{value!r:spec}``, as the f-string a lone field is. The expression is set off
         by a space when it starts with a brace (``{ {1, 2} }``), which would be read as an escape.
         """
-        text = str(value)
+        text = self._fstring_field_text(str(value))
         if text.startswith("{"):
             text = f" {text} "
         piece = "{" + text + conversion + (f":{self._fstring_spec(spec)}" if spec is not None else "") + "}"
@@ -8820,8 +8974,9 @@ class DecompilerGeneric(DecompilerBase):
                 parts.insert(0, p)
         res = "".join(parts)
         # Before 3.12 a field cannot reuse the quote its f-string is written with, so a field
-        # that holds a double quote needs another outer quote.
-        quote = self._fstring_quote(res) if quote_in_field else '"'
+        # that holds a double quote needs another outer quote; a field holding a newline
+        # needs a triple-quoted outer string.
+        quote = self._fstring_quote(res) if quote_in_field or "\n" in res else '"'
         self.stack.append(_FString(f"f{quote}{res}{quote}", res))
         # ── jumps / control flow ───────────────────────────────────────
 

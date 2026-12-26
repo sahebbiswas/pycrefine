@@ -184,6 +184,41 @@ class TestTransforms(unittest.TestCase):
         out = pp.replace_leaked_tuples("c = ('class', 'C', 1)")
         self.assertEqual(out, "# <class \u2014 not reconstructable>\nc = None")
 
+    def test_a_leaked_tuple_inside_a_string_is_left_alone(self):
+        # The one-line repr() a value like this gets since #406 is not
+        # masked as a multi-line string, so the cleanup must not match
+        # the tuple-like text inside the literal and break the line.
+        for text in ('x = "x = (\'class\', 0)\\n\\f"\n',
+                     'x = "f = (\'func\', \'n\', lambda y: y)\\n\\f"\n',
+                     'x = """\ndef <lambda>(y):\n    a = 1\n"""\nprint(x)\n'):
+            with self.subTest(text=text):
+                self.assertEqual(pp.replace_leaked_tuples(text), text)
+                self.assertEqual(ast.dump(ast.parse(pp.replace_leaked_tuples(text))),
+                                 ast.dump(ast.parse(text)))
+
+    def test_tuple_like_text_inside_a_literal_is_not_searched(self):
+        # The multiline pattern's lazy suffix search was quadratic over
+        # tuple-like text inside one literal with no lambda to complete a
+        # match (2.4s for 2,000 repetitions); literal interiors are blanked
+        # before searching, so no search starts there.
+        import time
+
+        text = "x = " + repr(("\nx = ('class', 0)" + chr(12)) * 2000) + "\n"
+        start = time.perf_counter()
+        self.assertEqual(pp.replace_leaked_tuples(text), text)
+        self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_a_multiline_string_form_leak_is_still_replaced(self):
+        out = pp.replace_leaked_tuples("f = ('func',\n     'lambda x: x')\n")
+        self.assertEqual(
+            out, "# <genexpr/lambda \u2014 not reconstructable>\nf = None\n")
+
+    def test_a_string_after_a_tokenize_error_is_left_alone(self):
+        # Tokenizing stops at the indentation error, so the string after it
+        # is invisible to the span scan; cleanup must not rewrite inside it.
+        text = "if x:\n        a = 1\n    b = \"x = ('class', 0)\"\n"
+        self.assertEqual(pp.replace_leaked_tuples(text), text)
+
     def test_replace_stray_lambda_def(self):
         out = pp.replace_leaked_tuples("def <lambda>(x):\n    a = 1\n\n    return x\ny = 1")
         self.assertIn("not reconstructable", out)

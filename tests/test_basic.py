@@ -785,9 +785,9 @@ class TestStarredSetDisplay(unittest.TestCase):
         assert_contains(out, "return {*{a}, {[]}}", "return {a, (1, 2), -1}")
 
     def test_cr_in_string_inside_merged_display(self):
-        # _format_val emits a string holding CR and LF as a triple-quoted
-        # literal; the AST counts the lone CR as a line break, so extracting
-        # the items after it must split lines on Python's newline rules.
+        # A string holding CR and LF inside a merged display: the items
+        # after it must be extracted intact, and the CR must survive a
+        # file round-trip (#406).
         import copy
 
         cases = (
@@ -798,29 +798,166 @@ class TestStarredSetDisplay(unittest.TestCase):
         )
         for src, argsets in cases:
             out = decompile(src)
+            # Writing the output to a file and recompiling applies source
+            # newline translation (CRLF and lone CR become LF).
+            out_file = out.replace("\r\n", "\n").replace("\r", "\n")
             for args in argsets:
                 results = []
-                for code in (src, out):
+                for code in (src, out_file):
                     ns = {}
                     exec(code, ns)
                     results.append(ns["f"](*copy.deepcopy(args)))
-                # A literal CR in the triple-quoted output reads back as LF
-                # (source newline translation, as on main); what this pins is
-                # that decompilation completes and the items after the string
-                # are extracted intact.
-                def normalized(value):
-                    if isinstance(value, str):
-                        return value.replace("\r\n", "\n").replace("\r", "\n")
-                    if isinstance(value, list):
-                        return [normalized(item) for item in value]
-                    if isinstance(value, (set, frozenset)):
-                        return {normalized(item) for item in value}
-                    if isinstance(value, dict):
-                        return {normalized(k): normalized(v) for k, v in value.items()}
-                    return value
-
-                self.assertEqual(normalized(results[0]), results[1],
+                self.assertEqual(results[0], results[1],
                                  f"{src} decompiled to:\n{out}")
+
+    def test_multiline_string_constant_round_trips_through_a_file(self):
+        # #406: _format_val wrapped any string containing a newline in
+        # triple quotes verbatim, so a carriage return read back as LF
+        # after source newline translation, a backslash escaped what
+        # followed (or the closing quotes, making invalid syntax), a
+        # trailing quote merged with the closing delimiter, and a NUL
+        # could not appear in source at all. Each value must compile
+        # back to exactly itself in assignment, dict-key, list-element
+        # and call-argument positions.
+        import copy
+
+        values = (
+            "a\r\nb", "a\rb\nc", "a\\\nb", "a\n\\", 'a\n"', "a\n''",
+            'x\'\'\'"""y\nz', "a\x00b\nc", "a\x0cb\nc", "plain\ntext",
+        )
+        templates = (
+            "def f(v):\n    s = {v!r}\n    return s\n",
+            "def f(v):\n    return {{{v!r}: 1}}\n",
+            "def f(v):\n    return [{v!r}, 7]\n",
+            "def f(v):\n    return len({v!r})\n",
+        )
+        for value in values:
+            for template in templates:
+                src = template.format(v=value)
+                out = decompile(src)
+                out_file = out.replace("\r\n", "\n").replace("\r", "\n")
+                results = []
+                for code in (src, out_file):
+                    ns = {}
+                    exec(compile(code, "<round-trip>", "exec"), ns)
+                    results.append(ns["f"](copy.deepcopy(value)))
+                self.assertEqual(results[0], results[1],
+                                 f"{src} decompiled to:\n{out}")
+
+    def test_multiline_string_constant_in_an_fstring_field(self):
+        # A field constant that _format_val now renders with repr() escapes
+        # (#406) cannot stand in an f-string field before 3.12, where a
+        # backslash is not allowed there; it is written backslash-free
+        # instead, and a field holding a newline gets a triple-quoted
+        # outer f-string. The value must survive a file round-trip.
+        import copy
+
+        ff = chr(12)
+        cases = (
+            ("def f(v):\n    return f'''{\"\"\"a" + ff + "b\n'\"x\"\"\"}'''\n", (None,)),
+            ("def f(v):\n    return f'''{\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+            ("def f(v):\n    return f'''{v(\"\"\"a" + ff + "b\n'\"x\"\"\")}'''\n",
+             (lambda s: s,)),
+            ("def f(v):\n    return f'''{b\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+            # The construction looks up no name in the recovered scope, so a
+            # parameter called bytes cannot change the constant.
+            ("def f(bytes):\n    return f'''{b\"\"\"a" + ff + "b\nc\"\"\"}'''\n", (None,)),
+            # A nested f-string's text chunks are not standalone literals:
+            # replacing one would drop the interpolation.
+            ("def f(v):\n    return f'''{f\"\"\"a\n{v}b\"\"\"}'''\n", (7,)),
+            # A folded newline-bearing constant holding a triple quote leaves
+            # no outer quote that can wrap the field before 3.12.
+            ('def f(v):\n    return f\'\'\'{"""\n""" + \'"""\'}' + "'''\n", (None,)),
+            # A rebuilt nested f-string keeps brace separation, or {{v}}
+            # would read as literal braces instead of a set interpolation,
+            # and keeps the parentheses a lambda or walrus field needs.
+            ("def f(v):\n    return f'''{f\"\"\"a\n{ {v} }b\"\"\"}'''\n", (7,)),
+            ("def f(v):\n    return f'''{f\"\"\"a\n{ {'k': v} }b\"\"\"}'''\n", (7,)),
+            ("def f(v):\n    return f'''{f\"\"\"a\n{(lambda: 1)()}b\"\"\"}'''\n", (7,)),
+            ("def f(v):\n    return f'''{f\"\"\"a\n{(w := v)}b\"\"\"}'''\n", (7,)),
+        )
+        for src, args in cases:
+            out = decompile(src)
+            out_file = out.replace("\r\n", "\n").replace("\r", "\n")
+            results = []
+            for code in (src, out_file):
+                ns = {}
+                exec(compile(code, "<round-trip>", "exec"), ns)
+                results.append(ns["f"](*copy.deepcopy(args)))
+            self.assertEqual(results[0], results[1],
+                             f"{src} decompiled to:\n{out}")
+
+    def test_surrogate_constant_in_an_fstring_field(self):
+        # A lone surrogate cannot be written verbatim (the recovered source
+        # would not encode as UTF-8) nor built through shadowable map/chr.
+        # The constant only reaches a field from AST-compiled bytecode, as
+        # pre-3.12 source cannot spell it there.
+        import importlib.util
+        import marshal
+        import os
+        import tempfile
+
+        from pycrefine import get_decompiler
+
+        def decompile_ast(tree):
+            code = compile(ast.fix_missing_locations(tree), "<ast>", "exec")
+            fd, path = tempfile.mkstemp(suffix=".pyc")
+            os.close(fd)
+            try:
+                with open(path, "wb") as handle:
+                    handle.write(importlib.util.MAGIC_NUMBER)
+                    handle.write(b"\0" * 12)
+                    handle.write(marshal.dumps(code))
+                return get_decompiler(path).decompile()
+            finally:
+                os.unlink(path)
+
+        def function(args, value):
+            return ast.Module(
+                body=[ast.FunctionDef(
+                    name="f",
+                    args=ast.arguments(
+                        posonlyargs=[], args=[ast.arg(arg=a) for a in args],
+                        kwonlyargs=[], kw_defaults=[], defaults=[]),
+                    body=[ast.Return(value=ast.JoinedStr(values=[
+                        ast.FormattedValue(
+                            value=ast.Constant(value=value), conversion=-1)]))],
+                    decorator_list=[])],
+                type_ignores=[])
+
+        cases = (
+            (("map", "chr"), "\ud800\r", (None, None)),
+            (("v",), "\ud800\n", (7,)),
+            (("v",), "\ud800" + chr(12) + "\n", (7,)),
+        )
+        for args, value, call_args in cases:
+            tree = function(args, value)
+            namespace = {}
+            exec(compile(ast.fix_missing_locations(tree), "<ast>", "exec"),
+                 namespace)
+            expected = namespace["f"](*call_args)
+            out = decompile_ast(tree)
+            out.encode("utf-8")          # the recovered source must encode
+            namespace = {}
+            exec(compile(out, "<round-trip>", "exec"), namespace)
+            self.assertEqual(namespace["f"](*call_args), expected,
+                             f"{value!r} decompiled to:\n{out!r}")
+
+    def test_escaped_constant_after_a_column_zero_edit(self):
+        # Location-less nodes (comprehension, arguments) report span (0, 0);
+        # a guard keyed on covered spans skipped their children whenever an
+        # earlier edit started at column 0, leaving the backslash in place.
+        from pycrefine import Decompiler311Plus
+
+        dec = Decompiler311Plus(compile("pass", "<test>", "exec"),
+                                target_version=(3, 11))
+        value = "a" + chr(12) + "b\n'\"x"
+        for text in (
+                repr(value) + " + str([x for x in v if x == " + repr(value) + "])",
+                repr(value) + " + (lambda x=" + repr(value) + ": x)()"):
+            out = dec._fstring_field_text(text)
+            self.assertNotIn("\\", out)
+            compile("f'''{" + out + "}'''", "<test>", "eval")
 
     def test_nested_starred_keeps_construction_boundary(self):
         # The list finishes before a is hashed, so b() can enable a.__hash__.
