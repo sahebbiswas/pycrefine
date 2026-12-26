@@ -56,8 +56,10 @@ statements, and with `-OO` no docstrings either.
   Cython output. Files without a header can be fixed; see
   [Use cases](use-cases.md#decompile-a-pyc-without-a-header-pyinstaller-marshal-dumps).
 - **Silent gaps.** Places where the decompiler knows it is guessing carry a diagnostic
-  (see [Diagnostics](usage.md#diagnostics)), but constructs it cannot detect — `match`
-  above is one — still come out wrong without one.
+  (see [Diagnostics](usage.md#diagnostics)): a sequence pattern such as `case [a, b]`
+  is detected and reported as `unsupported_version_construct` (and fails in strict
+  mode), even though the output is still wrong. Only constructs the decompiler cannot
+  detect at all still come out wrong without one.
   [Troubleshooting](troubleshooting.md#the-output-is-wrong-or-does-not-compile) lists the
   signs to look for.
 

@@ -23,6 +23,24 @@ def _test_exists(node_id):
 NODE_ID = r"^tests/test_\w+\.py::\w+::test_\w+$"
 
 
+def _case_in_source(name, source):
+    """True when a known-failure case key names a subTest value present in *source*."""
+    strings = {node.value for node in ast.walk(ast.parse(source))
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    if name.startswith("msg:"):
+        return name[4:] in strings
+    if "=" in name:
+        param, _, text = name.partition("=")
+        try:
+            value = ast.literal_eval(text)
+        except (SyntaxError, ValueError):
+            return False
+        if isinstance(value, str):
+            return value in strings
+        return f"{param}=" in source
+    return name in strings
+
+
 def _groups():
     for tag, groups in load_known_failures().items():
         for group in groups:
@@ -62,13 +80,18 @@ class TestKnownFailures(unittest.TestCase):
                     self.assertTrue(_test_exists(node_id), f"{node_id} does not exist")
 
     def test_every_case_names_a_case_of_its_test(self):
-        """A renamed case must not leave a stale entry behind; the case name is a string in the file."""
+        """A renamed case must not leave a stale entry behind; the case is named in the file.
+
+        A case is named by its ``case=name`` value, by ``msg:<message>``, or by
+        ``<param>=<repr>`` (see conftest); the underlying value must appear in the
+        test file, quoted when it is a string.
+        """
         for tag, group in _groups():
             for node_id, names in group.get("cases", {}).items():
                 source = (ROOT / node_id.split("::")[0]).read_text(encoding="utf-8")
                 for name in names:
                     with self.subTest(version=tag, test=node_id, case=name):
-                        self.assertTrue(f'"{name}"' in source or f"'{name}'" in source,
+                        self.assertTrue(_case_in_source(name, source),
                                         f"{name} is not a case in {node_id.split('::')[0]}")
 
     def test_each_test_and_case_is_listed_once_per_version(self):

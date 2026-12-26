@@ -16,14 +16,21 @@ from .test_helpers import _compile, _run39_full_impl, decompile
 class TestDecompilerDispatch(unittest.TestCase):
     """Tests for get_decompiler version routing logic (FIX-03)."""
 
-    def _make_pyc_with_magic(self, magic_int: int) -> str:
-        """Write a dummy .pyc with a given magic number (version id in low 16 bits)."""
+    def _make_pyc_with_magic(self, version_id: int, fixture_tag: str) -> str:
+        """Copy a foreign-version fixture, rewriting its magic to *version_id*.
+
+        The payload is a genuine code object of a nearby version, so the loader
+        parses it and reaches backend selection; a host-compiled payload under a
+        foreign magic is refused before routing on some hosts. The magic suffix
+        is ``\\r\\n`` (0x0A0D little-endian), as in every CPython magic number.
+        """
+        fixtures = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "fixtures", "foreign_pyc")
+        with open(os.path.join(fixtures, f"simple.cpython-{fixture_tag}.pyc"), "rb") as src:
+            data = bytearray(src.read())
+        data[0:4] = struct.pack("<I", (0x0A0D << 16) | version_id)
         with tempfile.NamedTemporaryFile(suffix=".pyc", delete=False) as f:
-            # header: magic(4) + flags(4) + mtime(4) + size(4) = 16 bytes
-            f.write(struct.pack("<I", magic_int))
-            f.write(b"\x00" * 12)
-            code = compile("x = 1", "<test>", "exec")
-            f.write(marshal.dumps(code))
+            f.write(data)
             return f.name
 
     def test_host_version_returns_decompiler(self):
@@ -56,7 +63,8 @@ class TestDecompilerDispatch(unittest.TestCase):
             if os.path.exists(pyc):
                 os.unlink(pyc)
 
-    def _check_version_dispatch(self, version_id: int, expected_class: str) -> None:
+    def _check_version_dispatch(self, version_id: int, fixture_tag: str,
+                                expected_class: str) -> None:
         """Verify that a magic-number band routes to the expected decompiler class."""
         from pycrefine import Decompiler314
         class_map = {
@@ -65,8 +73,7 @@ class TestDecompilerDispatch(unittest.TestCase):
             "Decompiler314":     Decompiler314,
             "DecompilerGeneric": DecompilerGeneric,
         }
-        magic = (0x0D0D << 16) | version_id
-        pyc = self._make_pyc_with_magic(magic)
+        pyc = self._make_pyc_with_magic(version_id, fixture_tag)
         try:
             dec = get_decompiler(pyc)
             self.assertIsInstance(
@@ -74,36 +81,38 @@ class TestDecompilerDispatch(unittest.TestCase):
                 f"version_id={version_id}: expected {expected_class}, "
                 f"got {type(dec).__name__}",
             )
-        except ValueError:
-            # Unrecognised magic on a host that requires it to match - acceptable
-            pass
         finally:
             if os.path.exists(pyc):
                 os.unlink(pyc)
 
     def test_version_dispatch_39(self):
         """Python 3.9 magic range -> Decompiler39."""
-        self._check_version_dispatch(3425, "Decompiler39")
+        self._check_version_dispatch(3425, "39", "Decompiler39")
 
     def test_version_dispatch_311(self):
         """Python 3.10/3.11 magic range -> Decompiler311Plus."""
-        self._check_version_dispatch(3450, "Decompiler311Plus")
+        self._check_version_dispatch(3450, "311", "Decompiler311Plus")
 
     def test_version_dispatch_312(self):
         """Python 3.12 magic range -> Decompiler311Plus."""
-        self._check_version_dispatch(3531, "Decompiler311Plus")
+        self._check_version_dispatch(3531, "312", "Decompiler311Plus")
 
     def test_version_dispatch_313(self):
         """Python 3.13 uses the 3.14 backend for its superinstructions."""
-        self._check_version_dispatch(3571, "Decompiler314")
+        self._check_version_dispatch(3571, "313", "Decompiler314")
 
     def test_version_dispatch_314(self):
         """Python 3.14 magic range -> Decompiler314."""
-        self._check_version_dispatch(3627, "Decompiler314")
+        self._check_version_dispatch(3627, "314", "Decompiler314")
 
     def test_version_dispatch_315(self):
-        """Python 3.15 magic range -> Decompiler314 (reconstructable, #413)."""
-        self._check_version_dispatch(3666, "Decompiler314")
+        """Python 3.15 magic range -> Decompiler314 (reconstructable, #413).
+
+        No 3.15 fixture yet (#419); the 3.14 payload parses under the 3.15 row,
+        which is enough to prove routing. Decompiling it cross-host still fails
+        cleanly with ``no opcode data for Python 3.15``.
+        """
+        self._check_version_dispatch(3666, "314", "Decompiler314")
 
     def test_magic_to_version(self):
         from pycrefine import _get_python_version_from_magic as v

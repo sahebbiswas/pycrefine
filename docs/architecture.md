@@ -50,11 +50,14 @@ source. For the development workflow, see [CONTRIBUTING.md](../CONTRIBUTING.md).
    `MarshalParser` and disassembled from the bundled opcode data (3.9 with
    `opcodes/py39.py`, 3.10 to 3.14 with `opcodes/decode.py`,
    [#94](https://github.com/sahebbiswas/pycrefine/issues/94)), so the writing interpreter is
-   not needed. 3.15 has no opcode table row yet, so a 3.15 file under another host fails
-   cleanly with `no opcode data for Python 3.15` until
-   [#419](https://github.com/sahebbiswas/pycrefine/issues/419).
+   not needed. 3.15 has no opcode table row yet
+   ([#419](https://github.com/sahebbiswas/pycrefine/issues/419)), but loading does not
+   disassemble: `get_decompiler` still returns the 3.14 backend for a cross-host 3.15
+   file, and the failure surfaces in the next step.
 2. **Normalize the instructions** (`DecompilerGeneric.decompile`). The code is
-   disassembled into `BytecodeInstruction`s, fused superinstructions are split, and
+   disassembled into `BytecodeInstruction`s (for a cross-host 3.15 file this is where
+   `no opcode data for Python 3.15` is raised, from `_disassemble`), fused
+   superinstructions are split, and
    compiler-inlined code is folded back: PEP 709 comprehensions, and 3.14's guarded
    `any`/`all`/`tuple` calls.
 3. **Prescan** the structure the stack machine cannot see one instruction at a time:

@@ -26,11 +26,13 @@ if os.environ.get("PYCREFINE_REQUIRE_INSTALLED"):
 # * ``"tests"``: whole tests, as a strict expected failure. The suite stays green while
 #   the gap exists, and fails as soon as the test passes (an "unexpected pass"), which is
 #   the prompt to delete the entry. Fixing a gap therefore includes removing its entries.
-# * ``"cases"``: for a test that checks several cases with ``self.subTest(case=name)``,
-#   a map from the test to the names of the cases that fail. pytest reports every
-#   subtest on its own, so the test cannot be marked as a whole; instead only the listed
-#   cases are expected to fail, and the others keep running and keep guarding against
-#   regressions. A listed case that passes fails as an "unexpected pass", like a test.
+# * ``"cases"``: for a test that checks several cases with ``self.subTest(...)``,
+#   a map from the test to the cases that fail, each named by its ``case=name``
+#   value, by ``msg:<message>`` for a positional message, or by ``<param>=<repr>``
+#   for any other parameter. pytest reports every subtest on its own, so the test
+#   cannot be marked as a whole; instead only the listed cases are expected to
+#   fail, and the others keep running and keep guarding against regressions. A
+#   listed case that passes fails as an "unexpected pass", like a test.
 
 KNOWN_FAILURES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known_failures.json")
 
@@ -69,9 +71,11 @@ def expected_failing_cases(tag=None):
 
 def _expect_known_subtest_failures():
     """
-    Make ``TestCase.subTest(case=...)`` treat the cases listed under ``"cases"`` as
+    Make ``TestCase.subTest(...)`` treat the cases listed under ``"cases"`` as
     strict expected failures: a failure inside them is swallowed, and finishing without
     one is reported as a failing subtest, so a fixed case has to come off the list.
+    A case is named by its ``case=name`` value, by ``msg:<message>``, or by
+    ``<param>=<repr>`` for any other parameter.
     """
     import contextlib
     import unittest
@@ -83,10 +87,13 @@ def _expect_known_subtest_failures():
 
     @contextlib.contextmanager
     def sub_test(self, msg=unittest.case._subtest_msg_sentinel, **params):
-        reason = None
-        case = params.get("case")
-        if isinstance(case, str):
-            reason = expected.get(tuple(self.id().split(".")[-3:]), {}).get(case)
+        cases = expected.get(tuple(self.id().split(".")[-3:]), {})
+        keys = [f"{name}={value!r}" for name, value in params.items()]
+        if isinstance(params.get("case"), str):
+            keys.append(params["case"])
+        if msg is not unittest.case._subtest_msg_sentinel:
+            keys.append(f"msg:{msg}")
+        reason = next((cases[key] for key in keys if key in cases), None)
         if reason is None:
             with original(self, msg, **params):
                 yield
