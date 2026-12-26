@@ -250,6 +250,32 @@ class TestTransforms(unittest.TestCase):
         self.assertEqual(
             out, "# <genexpr/lambda \u2014 not reconstructable>\nf = None\n")
 
+    def test_parentheses_in_literal_do_not_close_a_multiline_leak(self):
+        text = "f = ('func', 'unbalanced )',\n     'lambda x: x')\nkeep = 42\n"
+        self.assertEqual(
+            pp.replace_leaked_tuples(text),
+            "# <genexpr/lambda — not reconstructable>\nf = None\nkeep = 42\n",
+        )
+
+    def test_fstring_literal_is_preserved_between_replaced_tuples(self):
+        literal = 'label = f"雪: fake = (\'class\', 0) {value}"\n'
+        text = "f = ('func',\n     'lambda x: x')\n" + literal + "c = ('class', 0)\n"
+        out = pp.replace_leaked_tuples(text)
+        self.assertEqual(
+            out,
+            "# <genexpr/lambda — not reconstructable>\nf = None\n" + literal
+            + "# <class — not reconstructable>\nc = None\n",
+        )
+        ast.parse(out)
+
+    def test_unterminated_string_only_protects_suffix(self):
+        suffix = 'label = """unterminated\nfake = (\'class\', 0)\n'
+        text = "c = ('class', 0)\n" + suffix
+        self.assertEqual(
+            pp.replace_leaked_tuples(text),
+            "# <class — not reconstructable>\nc = None\n" + suffix,
+        )
+
     def test_a_string_after_a_tokenize_error_is_left_alone(self):
         # Tokenizing stops at the indentation error, so the string after it
         # is invisible to the span scan; cleanup must not rewrite inside it.
