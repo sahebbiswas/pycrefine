@@ -19,5 +19,6 @@
         "tests/test_nested_try_with_finally.py::TestNestedTryWithFinally::test_the_finally_belongs_to_the_outer_statement"
       ]
     }
-  ]
+  ],
+  "3.15": []
 }

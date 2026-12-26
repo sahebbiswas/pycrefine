@@ -43,7 +43,7 @@ source. For the development workflow, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 ## From `.pyc` to source
 
 1. **Load** (`loader.get_decompiler`). The 16-byte header gives the magic number, which
-   `versions.py` maps to a row of its version table, and the row names the backend class. A number in a row that is only recognized is refused with the version it belongs to, and one above every band (a newer Python) is refused as `3.15+`. A number outside both the table and that band is refused as unrecognized or possibly corrupt. A file from the
+   `versions.py` maps to a row of its version table, and the row names the backend class. A number in a row that is only recognized is refused with the version it belongs to, and one above every band (a newer Python) is refused as `3.16+`. A number outside both the table and that band is refused as unrecognized or possibly corrupt. A file from the
    running Python is loaded with `marshal`. A 3.9 file under another Python is parsed by
    `MarshalParser` and disassembled with the bundled 3.9 opcode table. 3.10+ files need
    the matching interpreter, because those backends read instructions through the host's

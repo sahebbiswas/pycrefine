@@ -101,6 +101,10 @@ class TestDecompilerDispatch(unittest.TestCase):
         """Python 3.14 magic range -> Decompiler314."""
         self._check_version_dispatch(3627, "Decompiler314")
 
+    def test_version_dispatch_315(self):
+        """Python 3.15 magic range -> Decompiler314 (reconstructable, #413)."""
+        self._check_version_dispatch(3666, "Decompiler314")
+
     def test_magic_to_version(self):
         from pycrefine import _get_python_version_from_magic as v
         # Final-release magic numbers of each supported version
@@ -110,7 +114,8 @@ class TestDecompilerDispatch(unittest.TestCase):
         self.assertEqual(v(3531), "3.12")
         self.assertEqual(v(3571), "3.13")
         self.assertEqual(v(3627), "3.14")
-        self.assertEqual(v(3650), "3.15+")
+        self.assertEqual(v(3666), "3.15")
+        self.assertEqual(v(3700), "3.16+")
 
 
 class TestMarshalParser(unittest.TestCase):

@@ -16,18 +16,21 @@ SUPPORTED = [row.version for row in VERSIONS if row.reconstructable]
 
 # capability -> the versions (of those the decompiler rebuilds) that have it
 EXPECTED = {
-    "anext_opcode": [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14)],
+    "anext_opcode": [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14), (3, 15)],
     "normalised_block_stack": [(3, 10)],
     "loop_condition_copy": [(3, 10), (3, 11)],
-    "exception_table": [(3, 11), (3, 12), (3, 13), (3, 14)],
-    "null_sentinels": [(3, 11), (3, 12), (3, 13), (3, 14)],
-    "cold_handlers": [(3, 12), (3, 13), (3, 14)],
-    "chain_comparison_values": [(3, 12), (3, 13), (3, 14)],
-    "dedented_docstrings": [(3, 13), (3, 14)],
-    "separate_iterator_pop": [(3, 13), (3, 14)],
-    "lazy_annotations": [(3, 14)],
-    "docstring_flag": [(3, 14)],
-    "loop_head_condition": [(3, 9), (3, 14)],
+    "exception_table": [(3, 11), (3, 12), (3, 13), (3, 14), (3, 15)],
+    "null_sentinels": [(3, 11), (3, 12), (3, 13), (3, 14), (3, 15)],
+    "cold_handlers": [(3, 12), (3, 13), (3, 14), (3, 15)],
+    "chain_comparison_values": [(3, 12), (3, 13), (3, 14), (3, 15)],
+    "dedented_docstrings": [(3, 13), (3, 14), (3, 15)],
+    "separate_iterator_pop": [(3, 13), (3, 14), (3, 15)],
+    "lazy_annotations": [(3, 14), (3, 15)],
+    "docstring_flag": [(3, 14), (3, 15)],
+    "loop_head_condition": [(3, 9), (3, 14), (3, 15)],
+    "virtual_iterators": [(3, 15)],
+    "extended_common_constants": [(3, 15)],
+    "lazy_import_flag": [(3, 15)],
 }
 
 
@@ -68,11 +71,19 @@ class TestCodeUsesTheTable(unittest.TestCase):
         self.assertTrue(asked)
         self.assertEqual(sorted(asked - set(CAPABILITIES)), [])
 
+    # Capabilities named for a version being brought up, whose handlers have not landed yet.
+    # Each entry is removed by the issue that adds its handler.
+    PENDING = {"virtual_iterators",      # #415, #416
+               "extended_common_constants",  # #414
+               "lazy_import_flag"}       # #417
+
     def test_every_capability_is_asked_for(self):
         asked = set()
         for text in _sources().values():
             asked.update(re.findall(r'_supports\("(\w+)"\)', text))
-        self.assertEqual(sorted(set(CAPABILITIES) - asked), [])
+        self.assertEqual(sorted(set(CAPABILITIES) - asked - self.PENDING), [])
+        # A pending entry that starts being asked for must leave the list.
+        self.assertEqual(sorted(self.PENDING & asked), [])
 
     def test_no_decompiler_code_compares_the_target_version_with_a_tuple(self):
         found = []

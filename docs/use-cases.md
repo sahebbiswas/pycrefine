@@ -112,7 +112,8 @@ version. If you try the wrong interpreter, pycrefine's error names the right one
 ## Decompile files written by another Python version
 
 Bytecode from Python 3.9 to 3.14 decompiles under any Python 3.9 or later, whichever version
-wrote it. To use the writing version anyway, [uv](https://docs.astral.sh/uv/) runs one per
+wrote it. Python 3.15 bytecode is reconstructable but not yet tested, and for now only
+decompiles under a 3.15 host. To use the writing version anyway, [uv](https://docs.astral.sh/uv/) runs one per
 command and fetches the interpreter if it is missing:
 
 ```bash

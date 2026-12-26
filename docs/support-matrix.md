@@ -19,6 +19,7 @@ version itself (3.9 with `opcodes/py39.py`, 3.10 and later with `opcodes/decode.
 <!-- support-matrix:start -->
 | Python | Support | Backend | Reads on another host | CI workflow | Correctness baseline | Differential baseline |
 | --- | --- | --- | --- | --- | --- | --- |
+| 3.15 | reconstructable | `Decompiler314` | no | no | no | no |
 | 3.14 | tested | `Decompiler314` | yes | yes | yes | yes |
 | 3.13 | tested | `Decompiler314` | yes | yes | yes | yes |
 | 3.12 | tested | `Decompiler311Plus` | yes | yes | yes | yes |
