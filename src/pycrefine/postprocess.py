@@ -476,8 +476,8 @@ _IF_PARENS_RE = re.compile(r'^(\s*(?:if|elif)\s+)\((?!\s*yield\b)' + _NO_KW + r'
 _WHILE_PARENS_RE = re.compile(r'^(\s*while\s+)\((?!\s*yield\b)' + _NO_KW + r'([^,()]+)\):$')
 _DOUBLE_ASSIGNMENT_RE = re.compile(
     r'^(\s*)([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\(\2\s*(\+|-|\*|/|//|%|&|\||\^|<<|>>|\*\*|@)=\s*(.*)\)$')
-_IMPORT_RE = re.compile(r'^([ \t]*)import\s+(.+)$')
-_FROM_IMPORT_RE = re.compile(r'^([ \t]*)from\s+([A-Za-z0-9_.]+)\s+import\s+(.+)$')
+_IMPORT_RE = re.compile(r'^([ \t]*)(lazy )?import\s+(.+)$')
+_FROM_IMPORT_RE = re.compile(r'^([ \t]*)(lazy )?from\s+([A-Za-z0-9_.]+)\s+import\s+(.+)$')
 
 
 def _bound_name(entry: str) -> str:
@@ -505,7 +505,12 @@ def _is_mergeable_import(match: "Optional[re.Match]", names_group: int) -> bool:
 
 
 def merge_imports(text: str) -> str:
-    """Merge consecutive imports at one indent: one `import` line per run, and one `from` line per run of one module."""
+    """Merge consecutive imports at one indent: one `import` line per run, and one `from` line per run of one module.
+
+    Lazy imports are left exactly as they are: merging or deduping them
+    changes the fromlist ``sys.set_lazy_imports_filter`` sees for each
+    statement, which can flip a lazy import eager (or the reverse).
+    """
     out_lines: List[str] = []
     imports: List[str] = []
     from_module: Optional[str] = None
@@ -525,22 +530,27 @@ def merge_imports(text: str) -> str:
     for line in text.split('\n'):
         imp_m = _IMPORT_RE.match(line)
         from_m = _FROM_IMPORT_RE.match(line)
-        if not (_is_mergeable_import(imp_m, 2) or _is_mergeable_import(from_m, 3)):
+        match = imp_m or from_m
+        if match and match.group(2):
+            # a lazy import: statement boundaries are behaviour (see above)
             flush()
             out_lines.append(line)
             continue
-        match = imp_m or from_m
-        # a run is one kind of import at one indent (and, for `from`, one module); anything else starts a new run
+        if not (_is_mergeable_import(imp_m, 3) or _is_mergeable_import(from_m, 4)):
+            flush()
+            out_lines.append(line)
+            continue
+        # a run is one kind of import at one indent (and, for `from`, one module)
         if indent is not None and match.group(1) != indent:
             flush()
-        if (imp_m and from_module is not None) or (from_m and (imports or from_module != from_m.group(2))):
+        if (imp_m and from_module is not None) or (from_m and (imports or from_module != from_m.group(3))):
             flush()
         indent = match.group(1)
         if imp_m:
-            imports.extend(m.strip() for m in imp_m.group(2).split(','))
+            imports.extend(m.strip() for m in imp_m.group(3).split(','))
         else:
-            from_module = from_m.group(2)
-            from_names.extend(m.strip() for m in from_m.group(3).split(','))
+            from_module = from_m.group(3)
+            from_names.extend(m.strip() for m in from_m.group(4).split(','))
     flush()
     return '\n'.join(out_lines)
 
