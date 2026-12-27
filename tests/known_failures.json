@@ -22,132 +22,12 @@
   ],
   "3.15": [
     {
-      "issue": 415,
-      "reason": "virtual iterators change the loop/comprehension stack shape (GET_ITER takes an argument, FOR_ITER/POP_ITER keep two items), so comprehensions, generator expressions and loop exits decompile wrongly on 3.15",
+      "issue": 382,
+      "reason": "an if ending in break out of an inner while loop inside an except clause rebuilds the inner loop wrongly, as on 3.14",
       "tests": [
-        "tests/test_assignments.py::TestStarredAssignment::test_comprehension_targets",
-        "tests/test_assignments.py::TestStarredAssignment::test_fallback_temporaries_are_not_left_in_scope",
-        "tests/test_basic.py::TestComprehensions::test_dict_comprehension_yield",
-        "tests/test_basic.py::TestComprehensions::test_generator_expression_with_closure",
-        "tests/test_basic.py::TestComprehensions::test_list_comprehension_yield",
-        "tests/test_basic.py::TestComprehensions::test_set_comprehension_yield",
-        "tests/test_basic.py::TestDeterministicConstants::test_behavior_is_preserved",
-        "tests/test_basic.py::TestEarlyExitsInTryFinally::test_continue_break_and_return",
-        "tests/test_basic.py::TestEarlyExitsInTryFinally::test_return_value_from_loop",
-        "tests/test_basic.py::TestEarlyExitsInTryFinally::test_return_value_from_nested_loops",
-        "tests/test_basic.py::TestGeneratorExpressionFilters::test_issue_127_repro_keeps_the_filter",
-        "tests/test_basic.py::TestImplicitReturnAfterBlocks::test_return_from_a_loop_stays_in_the_try",
-        "tests/test_basic.py::TestInlinedBuiltinCalls::test_behavior_is_preserved",
-        "tests/test_basic.py::TestInlinedBuiltinCalls::test_calls_are_kept",
-        "tests/test_basic.py::TestInlinedBuiltinCalls::test_shadowed_name_still_decompiles",
-        "tests/test_basic.py::TestOneItemTuple::test_behavior_is_preserved",
-        "tests/test_basic.py::TestStarredCallsAndClasses::test_behavior_is_preserved",
-        "tests/test_basic.py::TestStarredSetDisplay::test_same_behavior",
-        "tests/test_basic.py::TestStarredTupleDisplay::test_results_are_tuples",
-        "tests/test_basic.py::TestStarredTupleDisplay::test_source_keeps_the_displays",
-        "tests/test_basic.py::TestTryFinallyWithoutExcept::test_behavior_is_preserved",
-        "tests/test_basic.py::TestTryFinallyWithoutExcept::test_finally_with_genexpr_lambda_and_def",
-        "tests/test_closure_comprehension.py::TestClosureComprehension::test_dict_with_a_filter",
-        "tests/test_closure_comprehension.py::TestClosureComprehension::test_list_of_lambdas",
-        "tests/test_closure_comprehension.py::TestClosureComprehension::test_the_name_is_restored",
-        "tests/test_closure_comprehension.py::TestClosureComprehension::test_two_captured_variables",
-        "tests/test_continue_then_break_clauses.py::TestContinueThenBreakClauses::test_it_behaves_like_the_original",
-        "tests/test_except_break_while.py::TestBreakInExceptInWhile::test_a_for_loop_inside_the_while_keeps_its_own_break",
-        "tests/test_except_continue_in_with.py::TestExceptContinueInWith::test_break_in_handler",
-        "tests/test_except_continue_in_with.py::TestExceptContinueInWith::test_return_in_handler",
-        "tests/test_except_continue_while.py::TestReturnInHandlerInsideWith::test_computed_value",
-        "tests/test_except_continue_while.py::TestReturnInHandlerInsideWith::test_the_reproduction",
-        "tests/test_except_return.py::TestReturnInExceptClause::test_return_from_loop",
-        "tests/test_for_else_continue.py::TestForElseContinue::test_the_else_does_something_first",
-        "tests/test_for_else_continue.py::TestForElseContinue::test_the_enclosing_loop_head_has_an_extended_arg_prefix",
-        "tests/test_for_else_continue.py::TestForElseContinue::test_the_whole_else_is_continue",
-        "tests/test_fstrings.py::TestFStringFields::test_field_holding_both_quotes",
-        "tests/test_function_defaults.py::TestParameterDefaults::test_lambda_defaults_in_a_comprehension",
-        "tests/test_function_defaults.py::TestParameterDefaults::test_nested_function_defaults_in_a_comprehension",
-        "tests/test_handler_return_none.py::TestExplicitReturnNoneInHandler::test_for_loop",
-        "tests/test_handler_return_none.py::TestExplicitReturnNoneInHandler::test_two_handlers_and_a_statement_before_the_return",
-        "tests/test_instruction_regressions.py::TestRegressionsApril::test_inline_listcomp",
-        "tests/test_last_clause_raises.py::TestLastClauseRaises::test_a_bare_clause_that_ends_in_continue",
-        "tests/test_loop_break.py::TestBreakInAnExceptClause::test_break_from_an_inner_loop_that_ends_the_outer_body",
-        "tests/test_loop_break.py::TestBreakInAnExceptClause::test_break_in_one_of_several_clauses",
-        "tests/test_loop_break.py::TestBreakInAnExceptClause::test_break_stays_inside_the_clause",
-        "tests/test_loop_break.py::TestBreakInAnExceptClause::test_break_with_an_as_name",
-        "tests/test_loop_break.py::TestBreakInAnExceptClause::test_continue_and_break_in_different_clauses",
-        "tests/test_loop_break.py::TestBreakInAnExceptClause::test_the_loop_stops_at_the_exception",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_a_computed_value",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_a_value_after_the_try",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_an_else_clause",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_code_in_the_loop_and_after_it",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_in_a_loop",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_nested_loops",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_the_reproduction",
-        "tests/test_return_from_loop_in_try.py::TestReturnFromLoopInTry::test_with_a_finally",
-        "tests/test_ternary_operand.py::TestTernaryOperand::test_in_a_comprehension_filter",
-        "tests/test_try_exits.py::TestTryExits::test_continue_ending_an_if_followed_by_another_handler",
-        "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_or_return_inside_an_except_clause",
         "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_out_of_an_inner_loop_inside_an_except_clause",
-        "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_when_the_inner_loop_ends_the_outer_body",
-        "tests/test_value_expressions.py::TestValueExpressions::test_conditional_in_an_fstring_field",
-        "tests/test_walrus.py::TestWalrus::test_nonlocal_target_in_a_nested_comprehension",
-        "tests/test_walrus.py::TestWalrus::test_target_in_a_comprehension_is_declared_global",
-        "tests/test_walrus.py::TestWalrus::test_target_in_a_comprehension_is_declared_nonlocal",
-        "tests/test_with_try_as_return.py::TestWithTryAsReturn::test_the_reproduction",
-        "tests/test_with_try_as_return.py::TestWithTryAsReturn::test_without_the_name"
-      ],
-      "cases": {
-        "tests/test_basic.py::TestComprehensions::test_filters_of_every_polarity_keep_their_condition": [
-          "src='def f(xs):\\n    return [x for x in xs if x > 1]\\n'",
-          "src='def f(xs):\\n    return [x for x in xs if not x]\\n'",
-          "src='def f(xs):\\n    return [x for x in xs if x is not None]\\n'",
-          "src='def f(xs):\\n    return [x for x in xs if x is None]\\n'",
-          "src='def f(xs):\\n    return {x for x in xs if x}\\n'",
-          "src='def f(xs):\\n    return {x: 1 for x in xs if x > 1}\\n'",
-          "src='def f(xs):\\n    return (x for x in xs if x > 1)\\n'"
-        ],
-        "tests/test_basic.py::TestComprehensions::test_inlined_comprehension_shapes": [
-          "simple_list",
-          "print_in_list",
-          "nested_list",
-          "two_loops_with_filter",
-          "chained_filters",
-          "is_not_none_filter",
-          "dict_with_filter",
-          "tuple_target",
-          "sum_and_len",
-          "conditional_element",
-          "dict_conditional_value",
-          "get_with_conditional",
-          "module_level",
-          "genexpr_attribute"
-        ],
-        "tests/test_walrus.py::TestWalrus::test_target_in_a_nested_comprehension_is_declared": [
-          "body='[[Z := x for x in r] for r in rows]'",
-          "body='list([Z := x for x in r] for r in rows)'"
-        ],
-        "tests/test_try_else.py::TestTryElse::test_else_in_loop_handler_leaves": [
-          "exit='break'",
-          "exit=\"return 'caught'\""
-        ],
-        "tests/test_basic.py::TestGeneratorExpressionFilters::test_behavior_is_preserved": [
-          "truthiness",
-          "and_filter",
-          "comparison",
-          "zip_not_equal",
-          "negated",
-          "or_filter",
-          "chained_filters",
-          "is_none",
-          "membership",
-          "chained_comparison",
-          "ternary_filter",
-          "nested_loops",
-          "filter_on_each_loop",
-          "filter_in_call_argument"
-        ],
-        "tests/test_basic.py::TestUnaryOperators::test_behavior_is_preserved": [
-          "comprehension"
-        ]
-      }
+        "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_when_the_inner_loop_ends_the_outer_body"
+      ]
     },
     {
       "issue": 416,
@@ -221,7 +101,6 @@
         "tests/test_async_with.py::TestAsyncWith::test_try_in_the_body_and_around_the_block",
         "tests/test_async_with.py::TestAsyncWith::test_two_managers_in_one_statement",
         "tests/test_async_with.py::TestAsyncWith::test_unpacking_and_captured_targets",
-        "tests/test_yield_expressions.py::TestYieldExpressions::test_generator_expression_is_unchanged",
         "tests/test_yield_expressions.py::TestYieldExpressions::test_result_of_yield_from",
         "tests/test_yield_expressions.py::TestYieldExpressions::test_return_yield_from",
         "tests/test_yield_expressions.py::TestYieldExpressions::test_yield_from_a_generator_expression",
@@ -264,6 +143,13 @@
       "reason": "3.15 emits one NOP where 3.14 emits two for a try/except nested in a try/finally, so the two try statements merge into one",
       "tests": [
         "tests/test_nested_try.py::TestNestedTryFinally::test_except_inside_finally_body_end"
+      ]
+    },
+    {
+      "issue": 427,
+      "reason": "the compiler copies the code after a conditional expression in an f-string field into each branch, and the decompiler rebuilds the branches around the whole f-string instead of folding the conditional back into the field",
+      "tests": [
+        "tests/test_value_expressions.py::TestValueExpressions::test_conditional_in_an_fstring_field"
       ]
     }
   ]
