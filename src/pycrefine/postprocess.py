@@ -505,41 +505,47 @@ def _is_mergeable_import(match: "Optional[re.Match]", names_group: int) -> bool:
 
 
 def merge_imports(text: str) -> str:
-    """Merge consecutive imports at one indent: one `import` line per run, and one `from` line per run of one module."""
+    """Merge consecutive imports at one indent: one `import` line per run, and one `from` line per run of one module.
+
+    Lazy imports are left exactly as they are: merging or deduping them
+    changes the fromlist ``sys.set_lazy_imports_filter`` sees for each
+    statement, which can flip a lazy import eager (or the reverse).
+    """
     out_lines: List[str] = []
     imports: List[str] = []
     from_module: Optional[str] = None
     from_names: List[str] = []
     indent: Optional[str] = None
-    lazy = ""
 
     def flush() -> None:
-        nonlocal indent, from_module, lazy
+        nonlocal indent, from_module
         if imports:
-            out_lines.extend(f"{indent}{lazy}import {module}" for module in _unique(imports))
+            out_lines.extend(f"{indent}import {module}" for module in _unique(imports))
         if from_module is not None:
-            out_lines.append(f"{indent}{lazy}from {from_module} import {', '.join(_unique(from_names))}")
+            out_lines.append(f"{indent}from {from_module} import {', '.join(_unique(from_names))}")
         imports.clear()
         from_names.clear()
         indent = from_module = None
-        lazy = ""
 
     for line in text.split('\n'):
         imp_m = _IMPORT_RE.match(line)
         from_m = _FROM_IMPORT_RE.match(line)
+        match = imp_m or from_m
+        if match and match.group(2):
+            # a lazy import: statement boundaries are behaviour (see above)
+            flush()
+            out_lines.append(line)
+            continue
         if not (_is_mergeable_import(imp_m, 3) or _is_mergeable_import(from_m, 4)):
             flush()
             out_lines.append(line)
             continue
-        match = imp_m or from_m
-        # a run is one kind of import at one indent (and, for `from`, one module);
-        # lazy and eager imports never merge: that would change when a module loads
-        if indent is not None and (match.group(1) != indent or (match.group(2) or "") != lazy):
+        # a run is one kind of import at one indent (and, for `from`, one module)
+        if indent is not None and match.group(1) != indent:
             flush()
         if (imp_m and from_module is not None) or (from_m and (imports or from_module != from_m.group(3))):
             flush()
         indent = match.group(1)
-        lazy = match.group(2) or ""
         if imp_m:
             imports.extend(m.strip() for m in imp_m.group(3).split(','))
         else:

@@ -6749,10 +6749,21 @@ class DecompilerGeneric(DecompilerBase):
         """
         if not isinstance(val, tuple) or not val:
             return False
-        if val[0] == "_from_import_done" and len(val) == 3:
+        if val[0] == "_from_import_done" and len(val) == 4:
             # `from m import sym [as name]`: the alias is only known here.
-            _, sym, stmt = val
-            self._append_reconstructed(stmt if name == sym else f"{stmt} as {name}")
+            # Names from one IMPORT_NAME belong to one statement, so later
+            # names extend the line the first one emitted instead of
+            # starting a statement of their own: splitting (or, in
+            # post-processing, merging) lazy from-imports changes the
+            # fromlist sys.set_lazy_imports_filter sees and can flip a
+            # lazy import eager.
+            _, sym, stmt, group = val
+            entry = sym if name == sym else f"{sym} as {name}"
+            if group[0] is None:
+                self._append_reconstructed(stmt if name == sym else f"{stmt} as {name}")
+                group[0] = len(self.reconstructed) - 1
+            else:
+                self.reconstructed[group[0]] += f", {entry}"
             return True
         if val[0] == "_import_as" and len(val) == 4:
             lazy = "lazy " if val[3] else ""
@@ -6790,7 +6801,7 @@ class DecompilerGeneric(DecompilerBase):
             ):
                 return
             if isinstance(val, tuple) and len(val) >= 2 and val[0] == "import":
-                _, imp_name, fromlist, level, lazy_flag = val
+                _, imp_name, fromlist, level, lazy_flag, _group = val
                 lazy = "lazy " if lazy_flag else ""
                 dots = '.' * int(level) if level and int(level) > 0 else ''
                 if str(fromlist) in ("None", "()"):
@@ -6880,7 +6891,9 @@ class DecompilerGeneric(DecompilerBase):
         if len(self.stack) >= 2:
             fromlist = self.stack.pop()
             level = self.stack.pop()
-            self.stack.append(("import", instr.argval, fromlist, level, lazy))
+            # the last element is the from-import statement group: a mutable
+            # [row] shared by its IMPORT_FROM markers (see _store_marker)
+            self.stack.append(("import", instr.argval, fromlist, level, lazy, [None]))
 
     def _op_import_from(self, instr: BytecodeInstruction):
         """
@@ -6892,7 +6905,7 @@ class DecompilerGeneric(DecompilerBase):
             instr (BytecodeInstruction): The IMPORT_FROM instruction being processed; `instr.argval` is the imported symbol name.
         """
         opname = instr.opname
-        # TOS is the ("import", module, fromlist, level, lazy) tuple from IMPORT_NAME.
+        # TOS is the ("import", module, fromlist, level, lazy, group) tuple from IMPORT_NAME.
         # Emit `from module import name` immediately and leave the module tuple
         # on the stack (POP_TOP will clean it up after all IMPORT_FROM/STORE
         # pairs are done).
@@ -6909,7 +6922,8 @@ class DecompilerGeneric(DecompilerBase):
                 self.stack.append(("_import_as", mod_name, 0, imp_tuple[4]))
                 return
             # The STORE that follows names the symbol (`as` when it differs): it emits the line.
-            self.stack.append(("_from_import_done", sym, f"{lazy}from {dots}{mod_name} import {sym}"))
+            self.stack.append(("_from_import_done", sym,
+                               f"{lazy}from {dots}{mod_name} import {sym}", imp_tuple[5]))
         elif self.stack and isinstance(self.stack[-1], tuple) and self.stack[-1][0] == "_import_as":
             self.stack.append(self.stack[-1])
         else:

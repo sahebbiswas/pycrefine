@@ -242,8 +242,8 @@ import pycrefine
 
 def try_decompile(path):
     try:
-        # strict: a construct pycrefine cannot rebuild (e.g. a 3.15 lazy
-        # import, emitted as an eager import for now) raises instead of
+        # strict: a construct pycrefine cannot rebuild (e.g. a `match`
+        # statement, rebuilt as an `if` for now) raises instead of
         # returning source that silently differs from the original.
         return pycrefine.get_decompiler(path, strict=True).decompile()
     except ValueError as exc:   # unsupported or invalid .pyc, wrong Python version
