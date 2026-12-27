@@ -82,12 +82,22 @@ jobs:
   smoke-test:
     name: Test ${{ matrix.artifact }} (Python ${{ matrix.python-version }})
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         artifact: [wheel, sdist]
         python-version: ['3.9', '3.14']
+        include:
+        # Python 3.9 is past EOL and setup-python has no 3.9 build for
+        # ubuntu-26.04 (now ubuntu-latest), so the 3.9 legs pin ubuntu-24.04,
+        # as ci-py39.yml already does. Watch the ubuntu-24.04 retirement:
+        # when GitHub drops it, move these legs to uv (uv python install 3.9
+        # works on newer images) rather than dropping 3.9 from the release.
+        - python-version: '3.9'
+          os: ubuntu-24.04
+        - python-version: '3.14'
+          os: ubuntu-latest
     steps:
     - name: Check out the tests (the package itself comes from the distribution)
       uses: actions/checkout@v6
