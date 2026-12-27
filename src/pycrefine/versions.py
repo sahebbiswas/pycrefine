@@ -63,9 +63,10 @@ VERSIONS: Tuple[PythonVersion, ...] = (
     # 3.13 introduced the fused superinstructions that only Decompiler314 understands.
     PythonVersion((3, 13), 3550, 3599, TESTED, "Decompiler314", cross_host=True),
     PythonVersion((3, 14), 3600, 3649, TESTED, "Decompiler314", cross_host=True),
-    # 3.15 is being brought up (#413-#419): the 3.14 backend rebuilds simple code, but the
-    # virtual-iterator stack, the extended common constants and lazy imports are not handled
-    # yet, and there are no opcode tables, so it only reads under a 3.15 host for now.
+    # 3.15 is being brought up (#413-#419): the 3.14 backend rebuilds simple code and the
+    # extended common constants are normalised (#414), but the virtual-iterator stack and
+    # lazy imports are not handled yet, and there are no opcode tables, so it only reads
+    # under a 3.15 host for now.
     PythonVersion((3, 15), 3650, 3699, RECONSTRUCTABLE, "Decompiler314"),
 )
 
@@ -135,7 +136,7 @@ CAPABILITIES: Dict[str, Capability] = {
     "loop_head_condition": Capability(
         "The condition of a `while` is tested at the head of the loop, so a conditional jump above the head is "
         "an enclosing `if`: 3.9 and 3.14 and later.", ((None, (3, 10)), ((3, 14), None))),
-    # 3.15 (handlers land in #414-#417; the entries name the shapes now, per docs/extending.md)
+    # 3.15 (handlers land in #415-#417; the entries name the shapes now, per docs/extending.md)
     "virtual_iterators": _since((3, 15), "GET_ITER takes an argument and a loop or `yield from` keeps two stack items "
                                          "(iterator and NULL, or object and index), changing FOR_ITER, SEND, END_SEND "
                                          "and POP_ITER."),

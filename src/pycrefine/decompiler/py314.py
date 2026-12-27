@@ -76,10 +76,10 @@ class Decompiler314(Decompiler311Plus):
         if self.pc + 4 < len(self.instructions):
             seq = self.instructions[self.pc: self.pc + 5]
             # Pattern: LOAD_SPECIAL 1 (__exit__), SWAP 2, SWAP 3, LOAD_SPECIAL 0 (__enter__), CALL 0
-            if (seq[0].opcode == 95 and seq[0].arg == 1 and
+            if (seq[0].opname == "LOAD_SPECIAL" and seq[0].arg == 1 and
                 seq[1].opname == "SWAP" and seq[1].arg == 2 and
                 seq[2].opname == "SWAP" and seq[2].arg == 3 and
-                seq[3].opcode == 95 and seq[3].arg == 0 and
+                seq[3].opname == "LOAD_SPECIAL" and seq[3].arg == 0 and
                     seq[4].opname == "CALL" and seq[4].arg == 0):
 
                 ctx_mgr = str(self._pop())
@@ -214,8 +214,8 @@ class Decompiler314(Decompiler311Plus):
         if self.prescan.with_exit_suppress and instr.offset in self.prescan.with_exit_suppress:
             return
 
-        # Handle Python 3.14 LOAD_SPECIAL (opcode 95)
-        if instr.opcode == 95:
+        # Handle Python 3.14+ LOAD_SPECIAL (its opcode number moved in 3.15)
+        if instr.opname == "LOAD_SPECIAL":
             # LOAD_SPECIAL is used in with/async-with preambles and cleanup.
             # We skip it primarily, unless it's part of a detected call.
             return
