@@ -29,6 +29,7 @@ EXPECTED = {
     "docstring_flag": [(3, 14), (3, 15)],
     "loop_head_condition": [(3, 9), (3, 14), (3, 15)],
     "virtual_iterators": [(3, 15)],
+    "delegated_virtual_iterators": [(3, 15)],
     "extended_common_constants": [(3, 15)],
     "lazy_import_flag": [(3, 15)],
 }
@@ -73,7 +74,7 @@ class TestCodeUsesTheTable(unittest.TestCase):
 
     # Capabilities named for a version being brought up, whose handlers have not landed yet.
     # Each entry is removed by the issue that adds its handler.
-    PENDING = {"virtual_iterators"}      # #415, #416
+    PENDING = {"delegated_virtual_iterators"}      # #416 (virtual_iterators landed in #415)
     # lazy_import_flag is asked for already: the import handler reports a lazy
     # import as an unsupported construct until #417 rebuilds the syntax.
 

@@ -74,7 +74,7 @@ class TestValueExpressions(unittest.TestCase):
         self.assert_same_results(src, "[q(n, lambda *a, **k: (a, k), (1, 2)) for n in (0, 1)]",
                                  "[r(n, lambda *a: a) for n in ('r2', 'x')]")
 
-    @unittest.skipIf(sys.version_info[:2] in ((3, 10), (3, 12), (3, 13), (3, 14)),
+    @unittest.skipIf(sys.version_info[:2] in ((3, 10), (3, 12), (3, 13), (3, 14), (3, 15)),
                      "3.10 and 3.12+ copy the code after the expression into each branch")
     def test_conditional_in_an_fstring_field(self):
         out = self.assert_same_results(

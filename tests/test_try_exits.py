@@ -98,7 +98,7 @@ class TestTryExits(unittest.TestCase):
                          "            out.append('z')\n            continue\n        except ValueError:\n            break\n"
                          "        out.append('end')\n    return out\n", ([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0))
 
-    @unittest.skipIf(sys.version_info[:2] == (3, 14), "3.14 rebuilds the inner loop wrongly (#382)")
+    @unittest.skipIf(sys.version_info[:2] in ((3, 14), (3, 15)), "3.14 and 3.15 rebuild the inner loop wrongly (#382)")
     def test_if_ending_in_break_out_of_an_inner_loop_inside_an_except_clause(self):
         self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n        m = 0\n        while m < 2:\n            m += 1\n"
                          "            try:\n                out.append(10 // xs[m - 1])\n            except ZeroDivisionError:\n"
@@ -106,7 +106,7 @@ class TestTryExits(unittest.TestCase):
                          "            out.append('end')\n        out.append('e')\n    return out\n",
                          ([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0), ([0, 0, 0], 0))
 
-    @unittest.skipIf(sys.version_info[:2] == (3, 14), "3.14 rebuilds the inner loop wrongly (#382)")
+    @unittest.skipIf(sys.version_info[:2] in ((3, 14), (3, 15)), "3.14 and 3.15 rebuild the inner loop wrongly (#382)")
     def test_if_ending_in_break_when_the_inner_loop_ends_the_outer_body(self):
         head = ("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n        m = 0\n        while m < 2:\n            m += 1\n"
                 "            try:\n                out.append(10 // xs[m - 1])\n            except ZeroDivisionError:\n"

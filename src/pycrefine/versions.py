@@ -63,10 +63,11 @@ VERSIONS: Tuple[PythonVersion, ...] = (
     # 3.13 introduced the fused superinstructions that only Decompiler314 understands.
     PythonVersion((3, 13), 3550, 3599, TESTED, "Decompiler314", cross_host=True),
     PythonVersion((3, 14), 3600, 3649, TESTED, "Decompiler314", cross_host=True),
-    # 3.15 is being brought up (#413-#419): the 3.14 backend rebuilds simple code and the
-    # extended common constants are normalised (#414), but the virtual-iterator stack and
-    # lazy imports are not handled yet, and there are no opcode tables, so it only reads
-    # under a 3.15 host for now.
+    # 3.15 is being brought up (#413-#419): the 3.14 backend rebuilds simple code, the
+    # extended common constants are normalised (#414) and so is the virtual-iterator
+    # stack of loops and comprehensions (#415), but delegated iteration (await/yield
+    # from, #416) and lazy imports are not handled yet, and there are no opcode tables,
+    # so it only reads under a 3.15 host for now.
     PythonVersion((3, 15), 3650, 3699, RECONSTRUCTABLE, "Decompiler314"),
 )
 
@@ -137,9 +138,11 @@ CAPABILITIES: Dict[str, Capability] = {
         "The condition of a `while` is tested at the head of the loop, so a conditional jump above the head is "
         "an enclosing `if`: 3.9 and 3.14 and later.", ((None, (3, 10)), ((3, 14), None))),
     # 3.15 (handlers land in #415-#417; the entries name the shapes now, per docs/extending.md)
-    "virtual_iterators": _since((3, 15), "GET_ITER takes an argument and a loop or `yield from` keeps two stack items "
-                                         "(iterator and NULL, or object and index), changing FOR_ITER, SEND, END_SEND "
-                                         "and POP_ITER."),
+    "virtual_iterators": _since((3, 15), "GET_ITER takes an argument and a loop keeps two stack items "
+                                         "(iterator and NULL, or object and index), changing FOR_ITER and POP_ITER "
+                                         "and the slot counts below them."),
+    "delegated_virtual_iterators": _since((3, 15), "A `yield from` or `await` keeps two stack items for the "
+                                                   "delegated iterator, changing SEND and END_SEND."),
     "extended_common_constants": _since((3, 15), "LOAD_COMMON_CONSTANT covers twelve constants (adding list, set, "
                                                  "None, '', True, False and -1), so the compiler emits it where 3.14 "
                                                  "emitted LOAD_CONST."),

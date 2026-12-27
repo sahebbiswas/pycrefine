@@ -5,7 +5,7 @@ import sys
 import types
 from typing import Any, Dict, List, Optional, Set, Tuple
 from .state import PrescanState
-from ..analysis import normalise_common_constants, parse_exception_table
+from ..analysis import normalise_common_constants, normalise_virtual_iterators, parse_exception_table
 from ..diagnostics import INTERNAL_ERROR, STACK_UNDERFLOW, DecompilationError, Diagnostic
 from ..expr import UnknownExpression
 from ..codeobj import _is_code
@@ -171,6 +171,10 @@ class DecompilerBase:
             # 3.15 loads None/''/True/False/-1 with LOAD_COMMON_CONSTANT where
             # 3.14 wrote LOAD_CONST; spell them the 3.14 way for the prescans (#414).
             self.instructions = normalise_common_constants(self.instructions)
+        if self._supports("virtual_iterators"):
+            # 3.15 keeps two stack items per loop iterator; spell the slot
+            # counts and the <genexpr> prologue the one-item way (#415).
+            self.instructions = normalise_virtual_iterators(self.instructions)
 
     def _decodes_foreign_bytecode(self) -> bool:
         """True when the code was written by another Python than this host and the packaged opcode tables read it."""

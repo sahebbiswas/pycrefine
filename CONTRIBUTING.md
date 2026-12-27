@@ -9,7 +9,7 @@ every pull request needs. [Every pull request](#every-pull-request) is the check
 ## Prerequisites
 
 - **Python 3.9 or later**, and ideally the six versions CI tests: **3.9, 3.10, 3.11,
-  3.12, 3.13 and 3.14** (plus 3.15 when working on its bring-up, #415–#419; it is
+  3.12, 3.13 and 3.14** (plus 3.15 when working on its bring-up, #416–#419; it is
   reconstructable, not yet in CI). Tested bytecode (3.9–3.14) reads under any host, but
   the suite and gates compile their inputs with the running interpreter, so a fix is
   checked under each of them. [uv](https://docs.astral.sh/uv/) installs and runs
@@ -66,7 +66,7 @@ for v in 3.9 3.10 3.11 3.12 3.13 3.14; do uv run --no-project --python "$v" --wi
 [`tests/known_failures.json`](tests/known_failures.json), grouped by the issue that tracks
 each one, and run as strict expected failures: CI stays green while the gap exists and goes
 red when a listed test starts to pass. (The file's 3.15 section records the bring-up
-failures the same way, grouped under #415, #416 and #424, so the suite is green under a 3.15 host
+failures the same way, grouped under #416 and #424, so the suite is green under a 3.15 host
 while those gaps exist; 3.15 is not in CI yet, #419.) **When you fix a gap, delete its entries** (and
 close the issue). A test that checks several cases with `subTest(case=name)` is listed
 under `"cases"` instead, with the names of the cases that fail: pytest reports each
