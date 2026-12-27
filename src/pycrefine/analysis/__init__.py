@@ -14,6 +14,7 @@ pass                           input                        result
 ``split_superinstructions``    instructions                 instructions (3.13+ pairs split in two)
 ``normalise_common_constants`` instructions                 instructions (3.15 literal common constants as LOAD_CONST)
 ``normalise_virtual_iterators`` instructions                instructions (3.15 two-item iteration stack as one item)
+``normalise_delegated_virtual_iterators`` instructions      instructions (3.15 delegated SEND stack as one item)
 ``parse_exception_table``      ``co_exceptiontable``        list of :class:`ExceptionTableEntry` (3.11+)
 ``classify_handlers``          instructions, entries        :class:`HandlerClassification`
 =============================  ===========================  ============================================
@@ -27,8 +28,8 @@ from .common_constants import COMMON_CONSTANT_NAMES, COMMON_CONSTANT_VALUES, nor
 from .exception_table import ExceptionTableEntry, parse_exception_table
 from .handlers import HandlerClassification, classify_handlers
 from .superinstructions import split_superinstructions
-from .virtual_iterators import normalise_virtual_iterators
+from .virtual_iterators import normalise_delegated_virtual_iterators, normalise_virtual_iterators
 
 __all__ = ["COMMON_CONSTANT_NAMES", "COMMON_CONSTANT_VALUES", "ExceptionTableEntry",
            "HandlerClassification", "classify_handlers", "normalise_common_constants",
-           "normalise_virtual_iterators", "parse_exception_table", "split_superinstructions"]
+           "normalise_delegated_virtual_iterators", "normalise_virtual_iterators", "parse_exception_table", "split_superinstructions"]

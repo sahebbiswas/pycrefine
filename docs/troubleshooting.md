@@ -175,7 +175,7 @@ python -m py_compile out.py && echo compiles
 1. Check [Limitations](limitations.md): the construct may be a known gap with an open
    issue.
 2. If the bytecode is from Python 3.10, expect more problems: it is only partly
-   supported. 3.15 bytecode has its own known gaps (#416–#419); see
+   supported. 3.15 bytecode has its own known gaps (#417–#419); see
    [Limitations](limitations.md).
 3. Try `--beautification-level none`. If that output is right, the tidy-up step is at
    fault, which is worth reporting.

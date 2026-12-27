@@ -6,11 +6,12 @@ its iterator (the iterator and a NULL, or the object and an index) where
 so the shapes that count stack slots are spelled the 3.14 way here, early,
 the way the common constants are (#414):
 
-- A comprehension's accumulator sits below two items per enclosing
-  comprehension loop, so ``LIST_APPEND``/``SET_ADD``/``MAP_ADD`` reach
-  ``2 * loops + 1`` deep (3, 5, 7, ...) where 3.14 reached ``loops + 1``.
-  An append at depth 1 builds a display inside the element and is left
-  alone.
+- A comprehension's accumulator sits below two items per plain
+  comprehension loop and one per ``async for`` clause (whose iterator is
+  one item in both versions), so ``LIST_APPEND``/``SET_ADD``/``MAP_ADD``
+  reach deeper by the number of plain clauses where 3.14 reached
+  ``loops + 1``. An append at depth 1 builds a display inside the element
+  and is left alone.
 - Leaving a loop drops both iterator items where 3.14 dropped one:
   ``SWAP 3; POP_TOP; POP_TOP`` per loop crossed with a return value on
   top, and a run of pops after ``POP_EXCEPT``, the ``except ... as name``
@@ -22,7 +23,11 @@ the way the common constants are (#414):
   iterable is on the stack for the loop head.
 
 The delegated forms (``yield from`` and ``await``, whose ``SEND`` loop also
-keeps two items) are #416 and are not touched here.
+keeps two items) are spelled the 3.14 way by
+``normalise_delegated_virtual_iterators`` (#416): a delegated ``GET_ITER``
+(odd argument: 1 in the file, 3 as loaded) is ``GET_YIELD_FROM_ITER``, and
+an ``await``/``async for`` pushes a NULL under the sent value where 3.14
+sent from a one-item stack, so that ``PUSH_NULL`` goes.
 """
 from dataclasses import replace
 from typing import List
@@ -61,15 +66,31 @@ def normalise_virtual_iterators(body: List[BytecodeInstruction]) -> List[Bytecod
     """
     Spell 3.15's two-item iteration stack the one-item way the decompiler models.
 
-    Accumulator depths above 1 count two slots per comprehension loop and
-    are halved back (3 -> 2, 5 -> 3, ...); a ``<genexpr>`` prologue is put
-    in the 3.14 order. Everything else is returned as it is.
+    Accumulator depths above 1 count two slots per plain comprehension
+    loop (one per ``async for`` clause) and lose the plain count back
+    (3 -> 2 for one plain loop, 2 unchanged for one async clause); a
+    ``<genexpr>`` prologue is put in the 3.14 order. Everything else is returned as it is.
     """
     body = _exit_cleanups(body)
     out: List[BytecodeInstruction] = []
-    for ins in body:
+    # Plain-clause counts of the comprehensions whose accumulator append is
+    # still to come, innermost last. A comprehension is the BUILD_* 0 after
+    # the saved-variable swaps; its one accumulator append closes it, so a
+    # nested comprehension in the element or a clause iterable is counted
+    # (and closed) inside its own entry.
+    plain_clauses: List[int] = []
+    for k, ins in enumerate(body):
+        if (ins.opname in ("BUILD_LIST", "BUILD_SET", "BUILD_MAP") and not ins.arg
+                and k >= 2 and body[k - 1].opname == "SWAP"
+                and body[k - 2].opname in ("LOAD_FAST_AND_CLEAR", "MAKE_CELL")):
+            plain_clauses.append(0)
+        elif ins.opname == "FOR_ITER" and plain_clauses:
+            plain_clauses[-1] += 1
         if ins.opname in _ACCUMULATORS and isinstance(ins.arg, int) and ins.arg > 1:
-            out.append(replace(ins, arg=(ins.arg + 1) // 2))
+            if plain_clauses:
+                out.append(replace(ins, arg=ins.arg - plain_clauses.pop()))
+            else:
+                out.append(replace(ins, arg=(ins.arg + 1) // 2))
         else:
             out.append(ins)
     return _genexpr_prologue(out)
@@ -121,3 +142,67 @@ def _after_cleanup(body: List[BytecodeInstruction], k: int) -> bool:
     # The __exit__ call of a `with` is called with (None, None, None).
     return (before.opname == "CALL" and before.arg == 3 and k >= 4
             and all(x.opname == "LOAD_CONST" and x.argval is None for x in body[k - 4:k - 1]))
+
+
+def normalise_delegated_virtual_iterators(body: List[BytecodeInstruction]) -> List[BytecodeInstruction]:
+    """
+    Spell 3.15's delegated iteration the one-item way the decompiler models.
+
+    ``GET_ITER`` with an odd argument (1 in the file, 3 once loaded) starts a
+    ``yield from`` and becomes ``GET_YIELD_FROM_ITER``; the even arguments
+    (0/2) start a plain loop and are left for ``normalise_virtual_iterators``.
+    An ``await`` or ``async for`` writes ``GET_AWAITABLE``/``GET_ANEXT``,
+    ``PUSH_NULL``, ``LOAD_CONST None``, ``SEND`` where 3.14 had no
+    ``PUSH_NULL``; dropping it puts the sent value back where the fold
+    expects it. A ``PUSH_NULL`` anywhere else (a call's NULL slot) stays.
+    """
+    body = _async_genexpr_prologue(body)
+    out: List[BytecodeInstruction] = []
+    for k, ins in enumerate(body):
+        if ins.opname == "GET_ITER" and isinstance(ins.arg, int) and ins.arg % 2 == 1:
+            out.append(replace(ins, opname="GET_YIELD_FROM_ITER", opcode=-1,
+                               arg=None, argval=None, argrepr=""))
+            continue
+        if ins.opname == "PUSH_NULL" and _is_sent_null(body, k, out):
+            continue
+        out.append(ins)
+    return out
+
+
+def _is_sent_null(body: List[BytecodeInstruction], k: int,
+                  out: List[BytecodeInstruction]) -> bool:
+    """True if the ``PUSH_NULL`` at *k* is the NULL under an await's sent value."""
+    if not out or out[-1].opname not in ("GET_AWAITABLE", "GET_ANEXT"):
+        return False
+    if k + 2 >= len(body):
+        return False
+    sent, send = body[k + 1], body[k + 2]
+    return sent.opname == "LOAD_CONST" and sent.argval is None and send.opname == "SEND"
+
+
+def _async_genexpr_prologue(body: List[BytecodeInstruction]) -> List[BytecodeInstruction]:
+    """Rewrite a 3.15 async ``<genexpr>`` prologue to the 3.14 order.
+
+    ``LOAD_FAST_BORROW .0; GET_AITER; RETURN_GENERATOR; POP_TOP; RESUME``
+    becomes ``NOP; NOP; RETURN_GENERATOR; POP_TOP; RESUME; LOAD_FAST .0;
+    GET_AITER``: 3.14's caller called ``GET_AITER`` and the body loaded
+    ``.0`` after ``RETURN_GENERATOR``, so the async iterator is on the
+    stack for ``GET_ANEXT`` either way. The inserted pair takes the odd
+    offsets between ``POP_TOP``/``RESUME`` and what follows, which no jump
+    or table entry names.
+    """
+    out = list(body)
+    for k in range(len(out) - 4):
+        load, get_aiter, ret, pop, resume = out[k:k + 5]
+        tail = (get_aiter.opname, ret.opname, pop.opname, resume.opname)
+        if (load.opname in ("LOAD_FAST", "LOAD_FAST_BORROW") and load.argval == ".0"
+                and tail == ("GET_AITER", "RETURN_GENERATOR", "POP_TOP", "RESUME")):
+            out[k] = replace(load, opname="NOP", opcode=-1, arg=None, argval=None, argrepr="")
+            out[k + 1] = replace(get_aiter, opname="NOP", opcode=-1, arg=None,
+                                 argval=None, argrepr="")
+            out[k + 5:k + 5] = [
+                replace(load, opname="LOAD_FAST", opcode=-1, offset=pop.offset + 1),
+                replace(get_aiter, opcode=-1, offset=resume.offset + 1),
+            ]
+            break
+    return out
