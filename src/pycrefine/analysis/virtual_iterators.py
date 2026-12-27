@@ -10,8 +10,10 @@ the way the common constants are (#414):
   comprehension loop and one per ``async for`` clause (whose iterator is
   one item in both versions), so ``LIST_APPEND``/``SET_ADD``/``MAP_ADD``
   reach deeper by the number of plain clauses where 3.14 reached
-  ``loops + 1``. An append at depth 1 builds a display inside the element
-  and is left alone.
+  ``loops + 1``. The unpacking element of a 3.15 comprehension (PEP 798,
+  #418) accumulates the same way with ``LIST_EXTEND``/``SET_UPDATE``/
+  ``DICT_UPDATE``. An append or extend at depth 1 builds a display inside
+  the element and is left alone.
 - Leaving a loop drops both iterator items where 3.14 dropped one:
   ``SWAP 3; POP_TOP; POP_TOP`` per loop crossed with a return value on
   top, and a run of pops after ``POP_EXCEPT``, the ``except ... as name``
@@ -34,7 +36,8 @@ from typing import List
 
 from ..instructions import BytecodeInstruction
 
-_ACCUMULATORS = ("LIST_APPEND", "SET_ADD", "MAP_ADD")
+_ACCUMULATORS = ("LIST_APPEND", "SET_ADD", "MAP_ADD",
+                 "LIST_EXTEND", "SET_UPDATE", "DICT_UPDATE")
 
 
 def _genexpr_prologue(body: List[BytecodeInstruction]) -> List[BytecodeInstruction]:
