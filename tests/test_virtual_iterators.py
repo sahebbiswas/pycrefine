@@ -6,10 +6,13 @@ expression loads its iterable inside its own code object, and leaving a
 loop drops both items. The normalisation spells those shapes the one-item
 way. These shapes decompile the same way on every version; on 3.15 they
 failed before it (a list comprehension came out as a ``for`` loop with a
-``yield``). Delegated iteration (``await``/``yield from``) is #416.
+``yield``). Delegated iteration (``await``/``yield from``/``async for``,
+whose ``SEND`` loop also keeps two items) is #416, in the second half.
 """
 import ast
+import asyncio
 import copy
+import sys
 import unittest
 
 from pycrefine.instructions import BytecodeInstruction
@@ -110,3 +113,84 @@ class TestVirtualIteratorShapes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNormaliseDelegatedVirtualIterators(unittest.TestCase):
+    def test_delegated_get_iter_and_send_null(self):
+        from pycrefine.analysis import normalise_delegated_virtual_iterators
+
+        for arg in (1, 3):      # yield from: 1 in the file, 3 as loaded
+            with self.subTest(arg=arg):
+                body = [_ins("GET_ITER", arg, arg, 0), _ins("LOAD_CONST", 0, None, 2),
+                        _ins("SEND", 4, 4, 4)]
+                out = normalise_delegated_virtual_iterators(body)
+                self.assertEqual([i.opname for i in out],
+                                 ["GET_YIELD_FROM_ITER", "LOAD_CONST", "SEND"])
+        for head in ("GET_AWAITABLE", "GET_ANEXT"):
+            with self.subTest(head=head):
+                body = [_ins(head, 0, 0, 0), _ins("PUSH_NULL", None, None, 2),
+                        _ins("LOAD_CONST", 0, None, 4), _ins("SEND", 4, 4, 6)]
+                out = normalise_delegated_virtual_iterators(body)
+                self.assertEqual([i.opname for i in out], [head, "LOAD_CONST", "SEND"])
+
+    def test_plain_loop_and_call_null_are_left_alone(self):
+        from pycrefine.analysis import normalise_delegated_virtual_iterators
+
+        body = [_ins("GET_ITER", 0, 0, 0), _ins("FOR_ITER", 10, 10, 2),
+                _ins("PUSH_NULL", None, None, 4), _ins("LOAD_FAST", 0, "f", 6),
+                _ins("CALL", 0, 0, 8)]
+        self.assertEqual(normalise_delegated_virtual_iterators(body), body)
+
+    def test_async_accumulator_depths_count_one_item_per_clause(self):
+        from pycrefine.analysis import normalise_virtual_iterators
+
+        # An async clause keeps one iterator item in both versions, so its
+        # accumulator depth does not move; a plain clause beside it does.
+        body = [_ins("LOAD_FAST_AND_CLEAR", 0, "x", 0), _ins("SWAP", 2, 2, 2),
+                _ins("BUILD_LIST", 0, 0, 4), _ins("SWAP", 2, 2, 6),
+                _ins("GET_AITER", None, None, 8), _ins("GET_ANEXT", None, None, 10),
+                _ins("LIST_APPEND", 2, 2, 12)]
+        out = normalise_virtual_iterators(body)
+        self.assertEqual(out[-1].arg, 2)
+
+
+class TestDelegatedVirtualIteratorShapes(unittest.TestCase):
+    def assert_same_async(self, source, call):
+        out = decompile(source)
+        ast.parse(out)
+        self.assertNotIn("__SENTINEL_NULL__", out)
+        original, rebuilt = _namespace(source), _namespace(out)
+        self.assertEqual(asyncio.run(eval(call, rebuilt)),  # pylint: disable=eval-used
+                         asyncio.run(eval(call, copy.deepcopy(original))), out)
+        return out
+
+    @unittest.skipIf(sys.version_info < (3, 10), "async for is read from 3.10 on")
+    def test_await_and_async_for_round_trip(self):
+        prelude = ("async def val(x):\n    return x\n"
+                   "async def gen(n):\n    for i in range(n):\n        yield i\n")
+        out = self.assert_same_async(
+            prelude + "async def f(n):\n    total = await val(n)\n"
+                      "    async for i in gen(n):\n        total += i\n    return total\n",
+            "f(3)")
+        assert_contains(out, "await val(n)", "async for i in gen(n):")
+        self.assert_same_async(
+            prelude + "async def f(n):\n    try:\n        return await val(n)\n"
+                      "    finally:\n        pass\n", "f(2)")
+
+    def test_yield_from_round_trips(self):
+        source = ("def inner(n):\n    yield from range(n)\n    return n\n"
+                  "def f(n):\n    got = yield from inner(n)\n    yield got\n")
+        out = decompile(source)
+        ast.parse(out)
+        assert_contains(out, "yield from inner(n)")
+        self.assertEqual(list(_namespace(out)["f"](3)), list(_namespace(source)["f"](3)))
+
+    @unittest.skipIf(sys.version_info < (3, 10), "async for is read from 3.10 on")
+    def test_async_comprehensions_round_trip(self):
+        prelude = "async def gen(n):\n    for i in range(n):\n        yield i\n"
+        out = self.assert_same_async(
+            prelude + "async def f(n):\n    return [i async for i in gen(n)]\n", "f(3)")
+        assert_contains(out, "[i async for i in gen(n)]")
+        self.assert_same_async(
+            prelude + "async def f(n):\n    return [x async for x in gen(n) for x in (x, x + 10)]\n",
+            "f(2)")

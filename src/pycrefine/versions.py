@@ -65,8 +65,8 @@ VERSIONS: Tuple[PythonVersion, ...] = (
     PythonVersion((3, 14), 3600, 3649, TESTED, "Decompiler314", cross_host=True),
     # 3.15 is being brought up (#413-#419): the 3.14 backend rebuilds simple code, the
     # extended common constants are normalised (#414) and so is the virtual-iterator
-    # stack of loops and comprehensions (#415), but delegated iteration (await/yield
-    # from, #416) and lazy imports are not handled yet, and there are no opcode tables,
+    # stack of loops and comprehensions (#415) and delegated iteration (await/yield
+    # from, #416), but lazy imports are not handled yet, and there are no opcode tables,
     # so it only reads under a 3.15 host for now.
     PythonVersion((3, 15), 3650, 3699, RECONSTRUCTABLE, "Decompiler314"),
 )

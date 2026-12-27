@@ -74,7 +74,7 @@ class TestCodeUsesTheTable(unittest.TestCase):
 
     # Capabilities named for a version being brought up, whose handlers have not landed yet.
     # Each entry is removed by the issue that adds its handler.
-    PENDING = {"delegated_virtual_iterators"}      # #416 (virtual_iterators landed in #415)
+    PENDING = set()      # #416 landed delegated_virtual_iterators
     # lazy_import_flag is asked for already: the import handler reports a lazy
     # import as an unsupported construct until #417 rebuilds the syntax.
 

@@ -9,7 +9,7 @@ every pull request needs. [Every pull request](#every-pull-request) is the check
 ## Prerequisites
 
 - **Python 3.9 or later**, and ideally the six versions CI tests: **3.9, 3.10, 3.11,
-  3.12, 3.13 and 3.14** (plus 3.15 when working on its bring-up, #416–#419; it is
+  3.12, 3.13 and 3.14** (plus 3.15 when working on its bring-up, #417–#419; it is
   reconstructable, not yet in CI). Tested bytecode (3.9–3.14) reads under any host, but
   the suite and gates compile their inputs with the running interpreter, so a fix is
   checked under each of them. [uv](https://docs.astral.sh/uv/) installs and runs
