@@ -11,7 +11,7 @@ Everything here was checked against the current `main`.
 | 3.9 | Supported and tested in CI. Decompiles under any Python 3.9 or later. `async with` is not rebuilt: it reports `unsupported_opcode` ([#85](https://github.com/sahebbiswas/pycrefine/issues/85)). |
 | 3.11, 3.12, 3.13, 3.14 | Supported and tested in CI. Decompiles under any Python 3.9 or later. |
 | 3.10 | Partial, and tested in CI: the failures that are known are expected failures in `tests/known_failures.json`. 3.10's block-based handlers (`try`/`except`/`finally`/`with`) are read into the 3.11 form, which has its own gaps: the code after a `try` or a `with` that every path copies can land in the last handler or body ([#301](https://github.com/sahebbiswas/pycrefine/issues/301)). |
-| 3.15 | Reconstructable, not yet tested in CI. Code rebuilds under a 3.15 host with the 3.14 backend, comprehensions and loops included; delegated virtual iterators (`await`/`yield from`), lazy imports and unpacking in comprehensions are known gaps, and it does not yet read under another host ([#413](https://github.com/sahebbiswas/pycrefine/issues/413)–[#419](https://github.com/sahebbiswas/pycrefine/issues/419)). |
+| 3.15 | Reconstructable, not yet tested in CI. Code rebuilds under a 3.15 host with the 3.14 backend, plain comprehensions and loops included; delegated virtual iterators (`await`/`yield from`, and with them `async for`, `async with` and async comprehensions), lazy imports and unpacking in comprehensions are known gaps, and it does not yet read under another host ([#413](https://github.com/sahebbiswas/pycrefine/issues/413)–[#419](https://github.com/sahebbiswas/pycrefine/issues/419)). |
 | 3.8 and older | Not supported. |
 
 ## Constructs that come out wrong
@@ -21,7 +21,7 @@ These change what the code does, or produce code that does not compile:
 | Construct | Versions | What you get | Issue |
 |---|---|---|---|
 | `match` / `case` | 3.10+ | a single `if` with the wrong condition | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
-| `async for` (and a comprehension with `async for`) on 3.9 | 3.9 | wrong code, with an `unsupported_version_construct` diagnostic | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
+| `async for` (and a comprehension with `async for`) | 3.9, 3.15 | wrong code; on 3.9 with an `unsupported_version_construct` diagnostic, on 3.15 invalid syntax from the delegated-iterator stack change | [#85](https://github.com/sahebbiswas/pycrefine/issues/85), [#416](https://github.com/sahebbiswas/pycrefine/issues/416) |
 | A conditional expression that is the whole condition of a `while` (`while (a if b else c):`), or one operand of `and`/`or` in it | all | the condition is rebuilt as nested `if` statements around the loop, so `b` is tested once instead of on every pass | [#292](https://github.com/sahebbiswas/pycrefine/issues/292) |
 | `except*` (exception groups) | 3.11+ | the handler is dropped (a diagnostic is recorded) | [#388](https://github.com/sahebbiswas/pycrefine/issues/388) |
 | Function annotations (`def f(x: int) -> str`) | all | the annotations are dropped; class/module variable annotations are kept | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
