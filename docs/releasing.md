@@ -25,7 +25,8 @@ Every run builds the sdist and wheel once and checks them before anything is upl
 ## One-time setup
 
 1. **PyPI** (*Your account → Publishing*, https://pypi.org/manage/account/publishing/):
-   pycrefine is not on PyPI yet, so add a *pending* trusted publisher:
+   pycrefine is published on PyPI, so its trusted publisher already exists; for a new
+   project this would start as a *pending* trusted publisher:
    - PyPI project name: `pycrefine`
    - Owner: `sahebbiswas`, repository: `pycrefine`
    - Workflow name: `release.yml`
@@ -37,8 +38,8 @@ Every run builds the sdist and wheel once and checks them before anything is upl
    first use; create it beforehand to add required reviewers (every PyPI upload then
    waits for an approval) or to restrict it to `v*` tags.
 
-After the first upload the pending publishers become ordinary trusted publishers of the
-project; nothing else changes.
+After a project's first upload its pending publishers become ordinary trusted publishers;
+nothing else changes.
 
 ## Cutting a release
 

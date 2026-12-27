@@ -6869,6 +6869,13 @@ class DecompilerGeneric(DecompilerBase):
 
     def _op_import_name(self, instr: BytecodeInstruction):
         opname = instr.opname
+        if self._supports("lazy_import_flag") and instr.arg is not None and instr.arg & 1:
+            # PEP 810: the low bit of IMPORT_NAME's arg marks a lazy import. The
+            # syntax is not rebuilt yet (#417), so the import below comes out eager;
+            # say so instead of silently changing when the module loads.
+            self._report(UNSUPPORTED_VERSION_CONSTRUCT,
+                         "this lazy import is not decompiled yet (issue #417); "
+                         "it is emitted as an ordinary eager import", instr)
         if len(self.stack) >= 2:
             fromlist = self.stack.pop()
             level = self.stack.pop()

@@ -9,8 +9,10 @@ every pull request needs. [Every pull request](#every-pull-request) is the check
 ## Prerequisites
 
 - **Python 3.9 or later**, and ideally the six versions CI tests: **3.9, 3.10, 3.11,
-  3.12, 3.13 and 3.14**. Bytecode from 3.10 onwards is only readable by the matching interpreter, so a
-  fix is checked under each of them. [uv](https://docs.astral.sh/uv/) installs and runs
+  3.12, 3.13 and 3.14** (plus 3.15 when working on its bring-up, #414–#419; it is
+  reconstructable, not yet in CI). Tested bytecode (3.9–3.14) reads under any host, but
+  the suite and gates compile their inputs with the running interpreter, so a fix is
+  checked under each of them. [uv](https://docs.astral.sh/uv/) installs and runs
   them on demand (`uv python install 3.9 3.12 3.14`); pyenv or system packages work too.
 - Git.
 
@@ -60,15 +62,17 @@ CI runs all of these on every pull request; run them locally first.
 for v in 3.9 3.10 3.11 3.12 3.13 3.14; do uv run --no-project --python "$v" --with pytest python -m pytest -q; done
 ```
 
-3.10 and 3.11 are only partly supported. Their known failures are listed in
+3.10 is only partly supported. Its known failures are listed in
 [`tests/known_failures.json`](tests/known_failures.json), grouped by the issue that tracks
 each one, and run as strict expected failures: CI stays green while the gap exists and goes
-red when a listed test starts to pass. **When you fix a gap, delete its entries** (and
+red when a listed test starts to pass. (The file's 3.15 section records the bring-up
+failures the same way, grouped under #414–#416, so the suite is green under a 3.15 host
+while those gaps exist; 3.15 is not in CI yet, #419.) **When you fix a gap, delete its entries** (and
 close the issue). A test that checks several cases with `subTest(case=name)` is listed
 under `"cases"` instead, with the names of the cases that fail: pytest reports each
 subtest separately, so only those cases are expected to fail (strictly, like a test) and
 the rest keep running. A change must not
-add new failures on 3.10 or 3.11; if you find one you won't fix, file an issue and list the test.
+add new failures on 3.10; if you find one you won't fix, file an issue and list the test.
 
 **Correctness gate.** `quality/check_correctness.py` decompiles the corpus (`corpus/` and
 the foreign-version fixtures) and fails if any file or function gets worse than its

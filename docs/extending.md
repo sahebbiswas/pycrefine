@@ -90,13 +90,14 @@ Support for a new CPython has these parts, in this order:
    of versions per behaviour) and ask `self._supports("name")` in the decompiler; do not compare
    `target_version` tuples.
 2. **A backend.** Start from the closest one: `Decompiler311Plus` covers 3.10–3.12 and
-   `Decompiler314` covers 3.13–3.14. Copy only what differs. Opcodes that were renamed
+   `Decompiler314` covers 3.13–3.14 (and provisionally 3.15, #414–#419). Copy only what differs. Opcodes that were renamed
    or fused (the 3.13 `LOAD_FAST_LOAD_FAST` family, 3.14's `LOAD_SPECIAL`) are handled by
    `analysis.split_superinstructions`, `_COMPOUND_EXPR_OPS` in `_constants.py`, and the backend.
 3. **Opcode data.** Run `quality/generate_opcode_tables.py` with an interpreter of the new
    version (and of the others) to add its row to `opcodes/tables.py`; `opcodes/decode.py`
-   reads every 3.10+ version's bytecode from that data, so other hosts can decompile it
-   ([#94](https://github.com/sahebbiswas/pycrefine/issues/94)). Add `3.X` fixtures with
+   reads a version's bytecode from that data once its row exists, so other hosts can
+   decompile it ([#94](https://github.com/sahebbiswas/pycrefine/issues/94)) — until then it
+   only reads under its own host. Add `3.X` fixtures with
    `tests/fixtures/regenerate_foreign_pyc.py`; `tests/test_decode.py` and
    `tests/test_cross_host.py` then cover it.
 4. **CI.** A `ci-py3X.yml` workflow that calls `reusable-test.yml`, with read-only token
@@ -105,8 +106,17 @@ Support for a new CPython has these parts, in this order:
    `python quality/check_differential.py --update-baseline` under the new version, each
    gap it exposes filed as an issue and listed in `tests/known_failures.json` (failing
    tests) and in `quality/corpus/manifest.json` (`limitations`).
-6. **Docs.** The supported-versions tables in the [README](../README.md) and
-   [Limitations](limitations.md), and the version lists in CONTRIBUTING.md.
+6. **Docs and packaging.** Every place that names versions, in the same pull request that
+   changes the claim: the supported-versions tables and badges in the
+   [README](../README.md), [Limitations](limitations.md),
+   [Getting started](getting-started.md#files-from-another-python-version),
+   [Use cases](use-cases.md#find-out-which-python-wrote-a-pyc-file) (including the
+   magic-number table), [Troubleshooting](troubleshooting.md),
+   [Architecture](architecture.md), [Correctness](correctness.md) (baseline table), the
+   version lists in CONTRIBUTING.md, the `Programming Language :: Python :: 3.X`
+   classifier in `pyproject.toml`, and the support level in `versions.py` (the
+   [support matrix](support-matrix.md) table regenerates from it; its prose does not).
+   A version is only called `tested` once its CI workflow and both baselines exist.
 
 ## Debug a bad decompile
 

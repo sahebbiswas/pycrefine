@@ -297,6 +297,19 @@ def get_decompiler(filepath: str, beautification_level: str = 'core', strict: bo
 
         raise ValueError(msg)
 
+    if not row.cross_host and row.version != sys.version_info[:2]:
+        # A reconstructable version without opcode tables (3.15 until #419) can only be
+        # read by its own interpreter. Refuse here, at load time, rather than returning
+        # a backend whose decompile() then fails: callers handle unsupported input
+        # around get_decompiler, per docs/usage.md.
+        host_ver = _get_python_version_from_magic(host_version_id) \
+            or f"{sys.version_info[0]}.{sys.version_info[1]}"
+        raise ValueError(
+            f"Input file appears to be from Python {row.tag}, which can only be read "
+            f"under Python {row.tag} for now; the current interpreter is Python {host_ver}. "
+            f"Run pycrefine with Python {row.tag} to decompile it."
+        )
+
     tv_str = row.tag
     target_version = row.version
 

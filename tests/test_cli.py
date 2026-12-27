@@ -60,7 +60,7 @@ class TestCommandLine(unittest.TestCase):
             code, _, err = _run(path)
         self.assertEqual(code, 1)
         self.assertIn("is not a .pyc file", err)
-        self.assertNotIn("Python 3.15", err)
+        self.assertNotIn("Python 3.16", err)
         self.assertNotIn("magic number: 0x", err)
 
     def test_short_file_is_still_reported_as_too_short(self):
@@ -72,7 +72,7 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("too short", err)
 
-    @unittest.skipUnless((3, 9) <= sys.version_info[:2] <= (3, 14), "the host's .pyc files are not supported")
+    @unittest.skipUnless((3, 9) <= sys.version_info[:2] <= (3, 15), "the host's .pyc files are not supported")
     def test_failure_to_write_to_stdout_is_not_reported_as_a_read_error(self):
         class ClosedPipe(io.StringIO):
             def write(self, text):
