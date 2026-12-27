@@ -41,7 +41,8 @@ from ..diagnostics import (AMBIGUOUS_EXPRESSION, INTERNAL_ERROR, STACK_UNDERFLOW
 from .state import DocState, EmissionState, PrescanState
 from ..instructions import (BytecodeInstruction, _const_repr, _copy_signature, _is_anonymous_func_body,
                             _match_finally_copy, _render_func_tuple, _without_await_parentheses)
-from ..analysis import HandlerClassification, classify_handlers, split_superinstructions
+from ..analysis import (COMMON_CONSTANT_NAMES, HandlerClassification, classify_handlers,
+                        split_superinstructions)
 from ..postprocess import _string_continuation_rows, collapse_chained_comparisons, post_process_source
 
 
@@ -50,14 +51,13 @@ from ..postprocess import _string_continuation_rows, collapse_chained_comparison
 # ---------------------------------------------------------------------------
 
 
-# CPython 3.14's LOAD_COMMON_CONSTANT table (opcode._common_constants), by name, so a
-# 3.14 .pyc can be read on another interpreter. Only used when ``dis`` cannot resolve the
-# constant itself; tests/test_basic.py (TestInlinedBuiltinCalls) checks it against the
-# running 3.14's table, so a reordering in CPython fails the suite instead of passing silently.
+# The builtin entries of CPython's LOAD_COMMON_CONSTANT table, by name
+# (analysis.common_constants), so a 3.14/3.15 .pyc can be read on another
+# interpreter. Only used when ``dis`` cannot resolve the constant itself.
+_COMMON_CONSTANT_NAMES = COMMON_CONSTANT_NAMES
 # Opcodes that bind or unbind a name: a handler containing one changes which names are local.
 _NAME_BINDING_OPS = ("STORE_FAST", "STORE_NAME", "STORE_GLOBAL", "STORE_DEREF",
                      "DELETE_FAST", "DELETE_NAME", "DELETE_GLOBAL", "DELETE_DEREF")
-_COMMON_CONSTANT_NAMES = ("AssertionError", "NotImplementedError", "tuple", "all", "any")
 
 def _owned_handlers(handler: int, entries: list) -> set:
     """
@@ -651,7 +651,8 @@ class DecompilerGeneric(DecompilerBase):
 
     def _fold_inlined_builtin_calls(self) -> None:
         """
-        Undo CPython 3.14's inlining of ``all``/``any``/``tuple`` over a generator.
+        Undo CPython 3.14's inlining of ``all``/``any``/``tuple`` over a generator
+        (3.15 inlines ``list``/``set`` the same way).
 
         3.14 compiles ``any(x for x in xs)`` as a guard that checks the name is still the
         builtin, an inlined loop for that case, and the ordinary call as the fallback::
@@ -6711,7 +6712,8 @@ class DecompilerGeneric(DecompilerBase):
             if opname == "LOAD_GLOBAL_MODULE" and isinstance(val, (list, tuple)) and val:
                 val = val[0]
             if opname == "LOAD_COMMON_CONSTANT":
-                # 3.14: a builtin by its place in the interpreter's table (AssertionError for `assert`).
+                # 3.14+: a builtin by its place in the interpreter's table (AssertionError for `assert`;
+                # the literal entries 3.15 added were normalised to LOAD_CONST, #414).
                 name = getattr(val, "__name__", None)
                 if name is None and isinstance(instr.arg, int) and 0 <= instr.arg < len(_COMMON_CONSTANT_NAMES):
                     name = _COMMON_CONSTANT_NAMES[instr.arg]

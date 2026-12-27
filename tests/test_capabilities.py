@@ -73,8 +73,7 @@ class TestCodeUsesTheTable(unittest.TestCase):
 
     # Capabilities named for a version being brought up, whose handlers have not landed yet.
     # Each entry is removed by the issue that adds its handler.
-    PENDING = {"virtual_iterators",      # #415, #416
-               "extended_common_constants"}  # #414
+    PENDING = {"virtual_iterators"}      # #415, #416
     # lazy_import_flag is asked for already: the import handler reports a lazy
     # import as an unsupported construct until #417 rebuilds the syntax.
 

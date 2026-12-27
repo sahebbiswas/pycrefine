@@ -5,7 +5,7 @@ import sys
 import types
 from typing import Any, Dict, List, Optional, Set, Tuple
 from .state import PrescanState
-from ..analysis import parse_exception_table
+from ..analysis import normalise_common_constants, parse_exception_table
 from ..diagnostics import INTERNAL_ERROR, STACK_UNDERFLOW, DecompilationError, Diagnostic
 from ..expr import UnknownExpression
 from ..codeobj import _is_code
@@ -151,22 +151,26 @@ class DecompilerBase:
         if self._decodes_foreign_bytecode():
             # bytecode of another Python version: ``dis`` would read it with this host's tables (#94)
             self.instructions.extend(decode_instructions(self.code_obj, tuple(self.target_version)))
-            return
-        for instr in dis.get_instructions(self.code_obj):
-            starts_line = instr.starts_line
-            if isinstance(starts_line, bool):
-                # 3.13+: a flag, with the number in ``line_number``.
-                starts_line = getattr(instr, "line_number", None) if starts_line else None
-            self.instructions.append(BytecodeInstruction(
-                opcode=instr.opcode,
-                opname=instr.opname,
-                arg=instr.arg,
-                argval=instr.argval,
-                offset=instr.offset,
-                starts_line=starts_line,
-                is_jump_target=instr.is_jump_target,
-                argrepr=instr.argrepr,
-            ))
+        else:
+            for instr in dis.get_instructions(self.code_obj):
+                starts_line = instr.starts_line
+                if isinstance(starts_line, bool):
+                    # 3.13+: a flag, with the number in ``line_number``.
+                    starts_line = getattr(instr, "line_number", None) if starts_line else None
+                self.instructions.append(BytecodeInstruction(
+                    opcode=instr.opcode,
+                    opname=instr.opname,
+                    arg=instr.arg,
+                    argval=instr.argval,
+                    offset=instr.offset,
+                    starts_line=starts_line,
+                    is_jump_target=instr.is_jump_target,
+                    argrepr=instr.argrepr,
+                ))
+        if self._supports("extended_common_constants"):
+            # 3.15 loads None/''/True/False/-1 with LOAD_COMMON_CONSTANT where
+            # 3.14 wrote LOAD_CONST; spell them the 3.14 way for the prescans (#414).
+            self.instructions = normalise_common_constants(self.instructions)
 
     def _decodes_foreign_bytecode(self) -> bool:
         """True when the code was written by another Python than this host and the packaged opcode tables read it."""

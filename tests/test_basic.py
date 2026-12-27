@@ -1930,14 +1930,17 @@ class TestInlinedBuiltinCalls(unittest.TestCase):
         "print(f([0, 1]), f([2]), g([1, 2, 3]), g([0, 3]), z)\n"
     )
 
-    @unittest.skipUnless(sys.version_info[:2] == (3, 14), "LOAD_COMMON_CONSTANT table of 3.14")
+    @unittest.skipUnless(sys.version_info[:2] in ((3, 14), (3, 15)),
+                         "LOAD_COMMON_CONSTANT table of 3.14/3.15")
     def test_common_constant_names_match_cpython(self):
         import opcode
 
         from pycrefine.decompiler.generic import _COMMON_CONSTANT_NAMES
 
         table = [getattr(c, "__name__", None) for c in getattr(opcode, "_common_constants", ())]
-        self.assertEqual(tuple(table[:len(_COMMON_CONSTANT_NAMES)]), _COMMON_CONSTANT_NAMES)
+        # 3.14's table has the first five; list/set join in 3.15 (#414).
+        self.assertEqual(tuple(table[:len(_COMMON_CONSTANT_NAMES)]),
+                         _COMMON_CONSTANT_NAMES[:len(table)])
 
     def test_calls_are_kept(self):
         out = decompile(self.SRC)
