@@ -66,7 +66,7 @@ for v in 3.9 3.10 3.11 3.12 3.13 3.14; do uv run --no-project --python "$v" --wi
 [`tests/known_failures.json`](tests/known_failures.json), grouped by the issue that tracks
 each one, and run as strict expected failures: CI stays green while the gap exists and goes
 red when a listed test starts to pass. (The file's 3.15 section records the bring-up
-failures the same way, grouped under #416 and #424, so the suite is green under a 3.15 host
+failures the same way, grouped by the issue that tracks each one, so the suite is green under a 3.15 host
 while those gaps exist; 3.15 is not in CI yet, #419.) **When you fix a gap, delete its entries** (and
 close the issue). A test that checks several cases with `subTest(case=name)` is listed
 under `"cases"` instead, with the names of the cases that fail: pytest reports each
