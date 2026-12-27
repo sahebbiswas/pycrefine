@@ -242,6 +242,11 @@ class _Resolver:  # pylint: disable=too-few-public-methods  # one method: argume
 
     def _name(self, name: str, arg: int) -> Tuple[Any, str]:
         version = self.ops.version
+        if version >= (3, 15) and name == "IMPORT_NAME":
+            # PEP 810: the name index sits above two flag bits (1 = lazy, 2 = eager).
+            value = self.names[arg >> 2]
+            suffix = {1: " + lazy", 2: " + eager"}.get(arg & 3, "")
+            return value, f"{value}{suffix}"
         if version >= (3, 11) and name == "LOAD_GLOBAL" or (version >= (3, 12) and name in ("LOAD_ATTR", "LOAD_SUPER_ATTR")):
             shift = 2 if name == "LOAD_SUPER_ATTR" else 1
             value = self.names[arg >> shift]

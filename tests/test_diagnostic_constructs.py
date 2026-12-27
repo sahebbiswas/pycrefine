@@ -22,12 +22,6 @@ UNSUPPORTED = [
     ("type_parameters", (3, 12), None,
      "def f[T](x: T) -> T:\n    return x\n",
      dg.UNSUPPORTED_VERSION_CONSTRUCT),
-    ("lazy_import", (3, 15), None,
-     "lazy import os\n",
-     dg.UNSUPPORTED_VERSION_CONSTRUCT),
-    ("lazy_from_import", (3, 15), None,
-     "lazy from os import path\n",
-     dg.UNSUPPORTED_VERSION_CONSTRUCT),
 ]
 
 CLEAN = [
@@ -37,8 +31,9 @@ CLEAN = [
     "def g(items):\n    total = 0\n    for i in items:\n        total += i\n    return total\n",
     "async def f(x):\n    return await x\n",
     "async def f(x):\n    yield 1\n",
-    # Plain-import controls for the lazy-import cases above: an ordinary
-    # IMPORT_NAME must not report unsupported_version_construct (3.15 too).
+    # Plain-import controls: an ordinary IMPORT_NAME must not report
+    # unsupported_version_construct (3.15 too; lazy forms are in
+    # test_lazy_imports.py and decompile cleanly in strict mode).
     "import os\n",
     "from os import path\n",
 ]

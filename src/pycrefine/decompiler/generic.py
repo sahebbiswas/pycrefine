@@ -6754,8 +6754,9 @@ class DecompilerGeneric(DecompilerBase):
             _, sym, stmt = val
             self._append_reconstructed(stmt if name == sym else f"{stmt} as {name}")
             return True
-        if val[0] == "_import_as" and len(val) == 3:
-            self._append_reconstructed(f"import {val[1]} as {name}")      # `import a.b as name`
+        if val[0] == "_import_as" and len(val) == 4:
+            lazy = "lazy " if val[3] else ""
+            self._append_reconstructed(f"{lazy}import {val[1]} as {name}")  # `import a.b as name`
             return True
         if val[0] == "_annotate" and len(val) == 2:
             # 3.14: the lazily evaluated annotations of this body (``x: int = 1``).
@@ -6789,17 +6790,17 @@ class DecompilerGeneric(DecompilerBase):
             ):
                 return
             if isinstance(val, tuple) and len(val) >= 2 and val[0] == "import":
-                _, imp_name, fromlist, level = val
+                _, imp_name, fromlist, level, lazy_flag = val
+                lazy = "lazy " if lazy_flag else ""
                 dots = '.' * int(level) if level and int(level) > 0 else ''
                 if str(fromlist) in ("None", "()"):
                     # `import a.b` binds `a`; any other name is an alias (`import os as o`).
                     top = str(imp_name).split(".", maxsplit=1)[0]
                     alias = "" if name == top else f" as {name}"
-                    self._append_reconstructed(f"import {dots}{imp_name}{alias}")
+                    self._append_reconstructed(f"{lazy}import {dots}{imp_name}{alias}")
                 else:
                     inames = str(fromlist).strip("()").replace("'", "").replace(" ", "")
-                    mod_part = f" {imp_name}" if imp_name else ""
-                    self._append_reconstructed(f"from {dots}{mod_part} import {inames}")
+                    self._append_reconstructed(f"{lazy}from {dots}{imp_name} import {inames}")
             elif isinstance(val, tuple) and len(val) >= 2 and val[0] in ("func", "class"):
                 self._append_reconstructed(str(val[1]), indent_multiline=True)
                 if self.indent_level == 0:
@@ -6871,17 +6872,15 @@ class DecompilerGeneric(DecompilerBase):
 
     def _op_import_name(self, instr: BytecodeInstruction):
         opname = instr.opname
-        if self._supports("lazy_import_flag") and instr.arg is not None and instr.arg & 1:
-            # PEP 810: the low bit of IMPORT_NAME's arg marks a lazy import. The
-            # syntax is not rebuilt yet (#417), so the import below comes out eager;
-            # say so instead of silently changing when the module loads.
-            self._report(UNSUPPORTED_VERSION_CONSTRUCT,
-                         "this lazy import is not decompiled yet (issue #417); "
-                         "it is emitted as an ordinary eager import", instr)
+        # PEP 810: IMPORT_NAME's arg packs the name index above two flag bits.
+        # Bit 0 is the `lazy` keyword; bit 1 marks an import that is always eager
+        # (inside a function/class/try, or a star import) and needs no syntax.
+        lazy = bool(self._supports("lazy_import_flag")
+                    and instr.arg is not None and instr.arg & 3 == 1)
         if len(self.stack) >= 2:
             fromlist = self.stack.pop()
             level = self.stack.pop()
-            self.stack.append(("import", instr.argval, fromlist, level))
+            self.stack.append(("import", instr.argval, fromlist, level, lazy))
 
     def _op_import_from(self, instr: BytecodeInstruction):
         """
@@ -6893,7 +6892,7 @@ class DecompilerGeneric(DecompilerBase):
             instr (BytecodeInstruction): The IMPORT_FROM instruction being processed; `instr.argval` is the imported symbol name.
         """
         opname = instr.opname
-        # TOS is the ("import", module, fromlist, level) tuple from IMPORT_NAME.
+        # TOS is the ("import", module, fromlist, level, lazy) tuple from IMPORT_NAME.
         # Emit `from module import name` immediately and leave the module tuple
         # on the stack (POP_TOP will clean it up after all IMPORT_FROM/STORE
         # pairs are done).
@@ -6901,16 +6900,16 @@ class DecompilerGeneric(DecompilerBase):
             imp_tuple = self.stack[-1]
             mod_name = str(imp_tuple[1])
             level = imp_tuple[3]
+            lazy = "lazy " if imp_tuple[4] else ""
             dots = '.' * int(level) if level and int(level) > 0 else ''
-            mod_part = f" {mod_name}" if mod_name else ""
             sym = str(instr.argval)
             if str(imp_tuple[2]) == "None":
                 # `import a.b as c`: IMPORT_FROM walks down the dotted name. The module is
                 # what ends up bound, so mark it once and keep the marker through the walk.
-                self.stack.append(("_import_as", mod_name, 0))
+                self.stack.append(("_import_as", mod_name, 0, imp_tuple[4]))
                 return
             # The STORE that follows names the symbol (`as` when it differs): it emits the line.
-            self.stack.append(("_from_import_done", sym, f"from {dots}{mod_part} import {sym}"))
+            self.stack.append(("_from_import_done", sym, f"{lazy}from {dots}{mod_name} import {sym}"))
         elif self.stack and isinstance(self.stack[-1], tuple) and self.stack[-1][0] == "_import_as":
             self.stack.append(self.stack[-1])
         else:

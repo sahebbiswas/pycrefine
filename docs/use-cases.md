@@ -61,7 +61,7 @@ for pyc in sorted(src_root.rglob("__pycache__/*.pyc")):
         decompiler = pycrefine.get_decompiler(str(pyc))
         source = decompiler.decompile()
         if decompiler.diagnostics:
-            # A guess was made (e.g. a 3.15 lazy import emitted eager): do not
+            # A guess was made (e.g. a `match` rebuilt as an `if`): do not
             # write the result as if it were equivalent to the original.
             raise ValueError("; ".join(str(d) for d in decompiler.diagnostics))
         compile(source, str(target), "exec")  # does the result compile?
@@ -265,7 +265,7 @@ def try_decompile(path):
   output for the signs listed in [Troubleshooting](troubleshooting.md#the-output-is-wrong-or-does-not-compile).
   Without `strict=True`, inspect `decompiler.diagnostics` after `decompile()` and carry
   them with the result: the returned string alone does not say where pycrefine guessed,
-  and a syntax check cannot tell (a lazy import emitted as an eager import compiles
-  fine and still changes when the import runs).
+  and a syntax check cannot tell (a `match` rebuilt as an `if` compiles fine
+  and still changes what the code does).
 
 See [Command line and Python API](usage.md#python-api) for the full API.

@@ -11,7 +11,7 @@ Everything here was checked against the current `main`.
 | 3.9 | Supported and tested in CI. Decompiles under any Python 3.9 or later. `async with` is not rebuilt: it reports `unsupported_opcode` ([#85](https://github.com/sahebbiswas/pycrefine/issues/85)). |
 | 3.11, 3.12, 3.13, 3.14 | Supported and tested in CI. Decompiles under any Python 3.9 or later. |
 | 3.10 | Partial, and tested in CI: the failures that are known are expected failures in `tests/known_failures.json`. 3.10's block-based handlers (`try`/`except`/`finally`/`with`) are read into the 3.11 form, which has its own gaps: the code after a `try` or a `with` that every path copies can land in the last handler or body ([#301](https://github.com/sahebbiswas/pycrefine/issues/301)). |
-| 3.15 | Reconstructable, not yet tested in CI. Code rebuilds under a 3.15 host with the 3.14 backend, plain and async comprehensions, loops, `await`/`yield from` and `async for`/`async with` included; lazy imports and unpacking in comprehensions are known gaps, and it does not yet read under another host ([#413](https://github.com/sahebbiswas/pycrefine/issues/413)–[#419](https://github.com/sahebbiswas/pycrefine/issues/419)). |
+| 3.15 | Reconstructable, not yet tested in CI. Code rebuilds under a 3.15 host with the 3.14 backend, plain and async comprehensions, loops, `await`/`yield from`, `async for`/`async with` and lazy imports included; unpacking in comprehensions is a known gap, and it does not yet read under another host ([#413](https://github.com/sahebbiswas/pycrefine/issues/413)–[#419](https://github.com/sahebbiswas/pycrefine/issues/419)). |
 | 3.8 and older | Not supported. |
 
 ## Constructs that come out wrong
@@ -26,7 +26,6 @@ These change what the code does, or produce code that does not compile:
 | `except*` (exception groups) | 3.11+ | the handler is dropped (a diagnostic is recorded) | [#388](https://github.com/sahebbiswas/pycrefine/issues/388) |
 | Function annotations (`def f(x: int) -> str`) | all | the annotations are dropped; class/module variable annotations are kept | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
 | Type parameters (`def f[T](x: T)`) | 3.12+ | the definition is not rebuilt (`f = <func>()`, with a diagnostic) | [#85](https://github.com/sahebbiswas/pycrefine/issues/85) |
-| Lazy imports (`lazy import x`, `lazy from x import y`) | 3.15 | an ordinary eager import, with an `unsupported_version_construct` diagnostic (strict mode refuses) | [#417](https://github.com/sahebbiswas/pycrefine/issues/417) |
 
 Whenever the decompiler knows it is guessing, it records a diagnostic instead of staying
 silent: see [Diagnostics](usage.md#diagnostics). Constructs below that it cannot detect still
