@@ -58,7 +58,12 @@ for pyc in sorted(src_root.rglob("__pycache__/*.pyc")):
         target = target.with_name(f"{module}.{rest[:-4]}.py")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        source = pycrefine.get_decompiler(str(pyc)).decompile()
+        decompiler = pycrefine.get_decompiler(str(pyc))
+        source = decompiler.decompile()
+        if decompiler.diagnostics:
+            # A guess was made (e.g. a 3.15 lazy import emitted eager): do not
+            # write the result as if it were equivalent to the original.
+            raise ValueError("; ".join(str(d) for d in decompiler.diagnostics))
         compile(source, str(target), "exec")  # does the result compile?
     except Exception as exc:                  # keep going; report at the end
         failed.append((pyc, exc))
@@ -237,7 +242,10 @@ import pycrefine
 
 def try_decompile(path):
     try:
-        return pycrefine.get_decompiler(path).decompile()
+        # strict: a construct pycrefine cannot rebuild (e.g. a 3.15 lazy
+        # import, emitted as an eager import for now) raises instead of
+        # returning source that silently differs from the original.
+        return pycrefine.get_decompiler(path, strict=True).decompile()
     except ValueError as exc:   # unsupported or invalid .pyc, wrong Python version
         print(f"cannot decompile {path}: {exc}")
     except OSError as exc:      # missing or unreadable file
@@ -255,5 +263,9 @@ def try_decompile(path):
   regardless of `PYTHONHASHSEED`.
 - A broken construct does not stop the rest of the file from being decompiled; check the
   output for the signs listed in [Troubleshooting](troubleshooting.md#the-output-is-wrong-or-does-not-compile).
+  Without `strict=True`, inspect `decompiler.diagnostics` after `decompile()` and carry
+  them with the result: the returned string alone does not say where pycrefine guessed,
+  and a syntax check cannot tell (a lazy import emitted as an eager import compiles
+  fine and still changes when the import runs).
 
 See [Command line and Python API](usage.md#python-api) for the full API.
