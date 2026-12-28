@@ -87,7 +87,7 @@ jobs:
       fail-fast: false
       matrix:
         artifact: [wheel, sdist]
-        python-version: ['3.9', '3.14']
+        python-version: ['3.9', '3.15']
         include:
         # Python 3.9 is past EOL and setup-python has no 3.9 build for
         # ubuntu-26.04 (now ubuntu-latest), so the 3.9 legs pin ubuntu-24.04,
@@ -96,7 +96,7 @@ jobs:
         # works on newer images) rather than dropping 3.9 from the release.
         - python-version: '3.9'
           os: ubuntu-24.04
-        - python-version: '3.14'
+        - python-version: '3.15'
           os: ubuntu-latest
     steps:
     - name: Check out the tests (the package itself comes from the distribution)
