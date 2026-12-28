@@ -9182,14 +9182,18 @@ class DecompilerGeneric(DecompilerBase):
         #      while-True loop identified by _prescan_while_loops (sentinel -1).
         # Regular while-loops (while cond: body) do NOT trigger here; they
         # are detected retroactively by the JUMP_BACKWARD handler.
-        # The body-opening NOP is the outermost try's unless the prescan found it heads a
-        # `while True:` loop (the loop's own NOP precedes its back-edge target).
+        # The body-opening NOP is the outermost try's only when the prescan tied it to a
+        # handler or a finally merge: a leading `pass` is a NOP at the same offset, and
+        # nothing maps it, while the try after it has a NOP of its own.  (The outer try
+        # of a nested pair is mapped by _prescan_outer_finally / _outer_handler_map.)
         heads_while_true = instr.offset not in self.prescan.try_nop_offsets and any(
             go == -1 and bs in (instr.offset, instr.offset + 2)
             for bs, go in self.prescan.while_header_targets.items()
         )
         is_try_nop = (
-            (instr.offset == self._first_body_offset() and not heads_while_true) or
+            (instr.offset == self._first_body_offset() and not heads_while_true
+             and (instr.offset in self.prescan.nop_to_push_exc
+                  or instr.offset in self.prescan.nop_to_finally_merge)) or
             instr.offset in self.prescan.try_nop_offsets
         )
         if is_try_nop:
@@ -9262,7 +9266,18 @@ class DecompilerGeneric(DecompilerBase):
         #         precedes the actual JUMP_BACKWARD target by 2 bytes, but has is_jt=False).
         nop_is_while_true = instr.offset in _while_true_body_starts
         nop_body_start = instr.offset  # actual back-edge target for loop_end search
-        if not nop_is_while_true and (instr.offset + 2) in _while_true_body_starts:
+        # Case B only when the body_start is a body instruction, or the NOP of a
+        # try that opens the loop body: on 3.14+ the body_start is the loop's
+        # own NOP, so a `pass` right before the loop would otherwise match
+        # case B and wrap it in a second `while True:`.
+        after = next((ins for ins in self.instructions
+                      if ins.offset == instr.offset + 2), None)
+        after_is_try_nop = after is not None and (
+            after.offset in self.prescan.try_nop_offsets
+            or after.offset in self.prescan.nop_to_push_exc
+            or after.offset in self.prescan.nop_to_finally_merge)
+        if (not nop_is_while_true and (instr.offset + 2) in _while_true_body_starts
+                and after is not None and (after.opname != "NOP" or after_is_try_nop)):
             nop_is_while_true = True
             nop_body_start = instr.offset + 2
 
@@ -9284,8 +9299,20 @@ class DecompilerGeneric(DecompilerBase):
 
         # Old body-opening fallback: function body IS a while-True loop but was not
         # caught by _prescan_while_loops (e.g., no is_jump_target on the NOP).
+        # The back-edge must land on this NOP (3.15) or on the body instruction
+        # right after it: a leading `pass` before a `for`/`while` loop also has a
+        # backward jump in the body, but its target is that loop's own head (a
+        # FOR_ITER, a guard, or the loop's NOP), not this one.
         if instr.offset == self._first_body_offset():
-            if self._has_jump_backward() and not self._loop_cond_before_body(instr.offset + 2):
+            back_targets = {self._get_jump_target(ins) for ins in self.instructions
+                            if self._is_backward_instruction(ins)}
+            after = next((ins for ins in self.instructions
+                          if ins.offset == instr.offset + 2), None)
+            heads_loop = instr.offset in back_targets or (
+                instr.offset + 2 in back_targets
+                and instr.offset + 2 not in _while_header_targets
+                and after is not None and after.opname != "NOP")
+            if heads_loop and not self._loop_cond_before_body(instr.offset + 2):
                 self._append_reconstructed("while True:")
                 self.indent_level += 1
                 end_offset = self._find_jump_backward_end()

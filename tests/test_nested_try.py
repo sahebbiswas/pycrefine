@@ -90,5 +90,29 @@ class TestNestedTryExcept(_Base):
         self.assert_same_results(src, "d(t, [])", "d(v, [])", "d(lambda: 0, [])")
 
 
+class TestLeadingPass(_Base):
+    """A leading `pass` is a NOP at the body-opening offset, like a try or
+    `while True:` header; it must not be read as either (#436 review)."""
+
+    def test_pass_then_try(self):
+        src = ("def g(f, o):\n    pass\n    try:\n        f()\n    except ValueError:\n"
+               "        o.append('h')\n    return o\n"
+               "def bad():\n    raise ValueError\n")
+        out = self.assert_same_results(src, "g(lambda: 0, [])", "g(bad, [])")
+        self.assertEqual(out.count("try:"), 1)
+
+    def test_pass_then_for(self):
+        src = ("def g(xs, o):\n    pass\n    for x in xs:\n        o.append(x)\n"
+               "    return o\n")
+        out = self.assert_same_results(src, "g([0, 1, 2], [])", "g([], [])")
+        self.assertNotIn("while True:", out)
+
+    def test_pass_then_while(self):
+        src = ("def g(o):\n    pass\n    while len(o) < 3:\n        o.append(len(o))\n"
+               "    return o\n")
+        out = self.assert_same_results(src, "g([])")
+        self.assertNotIn("while True:", out)
+
+
 if __name__ == "__main__":
     unittest.main()
