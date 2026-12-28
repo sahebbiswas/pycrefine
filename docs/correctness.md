@@ -92,7 +92,7 @@ therefore needs a baseline update in the same change.
 Improvements never break CI. Recording them
 ratchets the baseline upward, so the improvement can't silently regress
 later. When a change improves results, regenerate the baseline on **every** CI
-Python version (3.9, 3.10, 3.11, 3.12, 3.13 and 3.14) and commit the diff:
+Python version (3.9, 3.10, 3.11, 3.12, 3.13, 3.14 and 3.15) and commit the diff:
 
 ```bash
 python quality/check_correctness.py --update-baseline
@@ -295,26 +295,25 @@ The report (schema version 1) looks like this:
 
 ## Baseline (current committed baselines)
 
-Default corpus: 19 entries (7 sources, 12 `.pyc` fixtures — `simple` and
+Default corpus: 21 entries (7 sources, 14 `.pyc` fixtures — `simple` and
 `comprehensive` for each tested version) and 77 units. In the committed baselines
 (`quality/baselines/py3.X.json`) every entry and every unit compiles, on every tested
 version:
 
 | Host Python | Entries compiling | Units compiling |
 |-------------|------------------:|----------------:|
-| 3.9         | 19 / 19           | 77 / 77         |
-| 3.10        | 19 / 19           | 77 / 77         |
-| 3.11        | 19 / 19           | 77 / 77         |
-| 3.12        | 19 / 19           | 77 / 77         |
-| 3.13        | 19 / 19           | 77 / 77         |
-| 3.14        | 19 / 19           | 77 / 77         |
+| 3.9         | 21 / 21           | 77 / 77         |
+| 3.10        | 21 / 21           | 77 / 77         |
+| 3.11        | 21 / 21           | 77 / 77         |
+| 3.12        | 21 / 21           | 77 / 77         |
+| 3.13        | 21 / 21           | 77 / 77         |
+| 3.14        | 21 / 21           | 77 / 77         |
+| 3.15        | 21 / 21           | 77 / 77         |
 
 Compiling is not the same as correct: the differential check above is the behaviour
 measure, and [Limitations](limitations.md) lists the constructs known to come out
-wrong. There is no 3.15 baseline yet; recording one (with the remaining gaps filed) is
-part of [#419](https://github.com/sahebbiswas/pycrefine/issues/419), and this table gains
-a 3.15 row then.
+wrong.
 
 The foreign-version fixtures (`tests/fixtures/foreign_pyc`) decompile on every host,
-3.9 to 3.14; `tests/test_cross_host.py` compares each with a run under the Python that
-wrote it. The 3.15 fixtures join them in #419.
+3.9 to 3.15; `tests/test_cross_host.py` compares each with a run under the Python that
+wrote it.

@@ -90,7 +90,7 @@ class TestCrossHost(unittest.TestCase):
             decompiler._stack_effect(synthetic)  # pylint: disable=protected-access
 
     def test_the_halves_of_a_split_superinstruction_have_the_same_effect_on_every_host(self):
-        for target in ((3, 13), (3, 14)):
+        for target in ((3, 13), (3, 14), (3, 15)):
             name = f"simple.cpython-{target[0]}{target[1]}.pyc"
             decompiler = get_decompiler(str(FIXTURES / name))
             with self.subTest(target=target):
@@ -111,7 +111,7 @@ class TestCrossHost(unittest.TestCase):
 
     def test_a_missing_argument_is_refused_on_every_host(self):
         from pycrefine.opcodes.decode import stack_effect  # pylint: disable=import-outside-toplevel
-        for version in ((3, 10), (3, 11), (3, 12), (3, 13), (3, 14)):
+        for version in ((3, 10), (3, 11), (3, 12), (3, 13), (3, 14), (3, 15)):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 stack_effect(version, "LOAD_CONST", None)
 

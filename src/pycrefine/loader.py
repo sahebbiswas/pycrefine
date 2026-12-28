@@ -6,7 +6,7 @@ import struct
 import sys
 import types
 from typing import Any, Dict, List, Optional, Tuple
-from .codeobj import ForeignCode, _is_code
+from .codeobj import ForeignCode, FrozenDict, _is_code
 from .decompiler.base import DecompilerBase
 from .decompiler.py311 import Decompiler311Plus
 from .decompiler.py314 import Decompiler314
@@ -166,6 +166,16 @@ class MarshalParser:
             return set(items) if type_char == "<" else frozenset(items)
         if type_char == ":":                   # TYPE_SLICE (3.14+)
             return slice(self.load(), self.load(), self.load())
+        if type_char == "}":                   # TYPE_FROZENDICT (3.15+, marshal v6)
+            # Dict-shaped, terminated by TYPE_NULL; the host may have no
+            # frozendict builtin, so the stand-in carries it (codeobj.FrozenDict).
+            frozen = FrozenDict()
+            while True:
+                key = self.load()
+                if key is _MARSHAL_NULL:
+                    break
+                frozen[key] = self.load()
+            return frozen
         if type_char == "c":
             return self._load_code()
 
@@ -298,7 +308,7 @@ def get_decompiler(filepath: str, beautification_level: str = 'core', strict: bo
         raise ValueError(msg)
 
     if not row.cross_host and row.version != sys.version_info[:2]:
-        # A reconstructable version without opcode tables (3.15 until #419) can only be
+        # A reconstructable version without opcode tables can only be
         # read by its own interpreter. Refuse here, at load time, rather than returning
         # a backend whose decompile() then fails: callers handle unsupported input
         # around get_decompiler, per docs/usage.md.

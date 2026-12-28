@@ -84,12 +84,18 @@ def _const_repr(value: Any) -> str:
     """
     if isinstance(value, (frozenset, set)):
         items = ", ".join(_const_repr(v) for v in sorted(value, key=_const_sort_key))
-        if isinstance(value, frozenset):
-            return f"frozenset({{{items}}})" if items else "frozenset()"
-        return f"{{{items}}}" if items else "set()"
-    if isinstance(value, tuple):
-        items = ", ".join(_const_repr(v) for v in value)
-        return f"({items},)" if len(value) == 1 else f"({items})"
+        return (f"frozenset({{{items}}})" if items else "frozenset()") if isinstance(value, frozenset) \
+            else (f"{{{items}}}" if items else "set()")
+    if type(value).__name__ in ("frozendict", "FrozenDict") or isinstance(value, tuple):
+        # A 3.15 frozendict constant (the real builtin on a 3.15 host, the
+        # loader's stand-in on an older one) is spelled as the call, with the
+        # values rendered by these rules: an infinity inside one must not
+        # come out as the bare name ``inf``.
+        if isinstance(value, tuple):
+            items = ", ".join(_const_repr(v) for v in value)
+            return f"({items},)" if len(value) == 1 else f"({items})"
+        items = ", ".join(f"{_const_repr(k)}: {_const_repr(v)}" for k, v in value.items())
+        return f"frozendict({{{items}}})"
     if isinstance(value, float) and not math.isfinite(value):
         if math.isnan(value):
             spelling = "float('-nan')" if math.copysign(1.0, value) < 0 else "float('nan')"

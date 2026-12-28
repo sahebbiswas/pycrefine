@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "python_version": "3.14",
-  "python_patch": "3.14.6",
+  "python_patch": "3.14.11",
   "diagnostics_recorded": true,
   "entries": {
     "corpus/comprehensive.py": {
@@ -143,6 +143,10 @@
       "kind": "pyc",
       "status": "compiles"
     },
+    "tests/fixtures/foreign_pyc/comprehensive.cpython-315.pyc": {
+      "kind": "pyc",
+      "status": "compiles"
+    },
     "tests/fixtures/foreign_pyc/comprehensive.cpython-39.pyc": {
       "kind": "pyc",
       "status": "compiles"
@@ -164,6 +168,10 @@
       "status": "compiles"
     },
     "tests/fixtures/foreign_pyc/simple.cpython-314.pyc": {
+      "kind": "pyc",
+      "status": "compiles"
+    },
+    "tests/fixtures/foreign_pyc/simple.cpython-315.pyc": {
       "kind": "pyc",
       "status": "compiles"
     },

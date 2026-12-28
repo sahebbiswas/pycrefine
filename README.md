@@ -8,11 +8,11 @@
 [![Python 3.12](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py312.yml/badge.svg?branch=main&event=push)](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py312.yml)
 [![Python 3.13](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py313.yml/badge.svg?branch=main&event=push)](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py313.yml)
 [![Python 3.14](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py314.yml/badge.svg?branch=main&event=push)](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py314.yml)
+[![Python 3.15](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py315.yml/badge.svg?branch=main&event=push)](https://github.com/sahebbiswas/pycrefine/actions/workflows/ci-py315.yml)
 [![Lint](https://github.com/sahebbiswas/pycrefine/actions/workflows/lint.yml/badge.svg?branch=main&event=push)](https://github.com/sahebbiswas/pycrefine/actions/workflows/lint.yml)
 
 pycrefine turns compiled Python bytecode (`.pyc` files) back into readable Python source.
-It reads `.pyc` files written by CPython 3.9 to 3.15 (3.15 is reconstructable, not yet
-tested; see the table below), has no third-party dependencies,
+It reads `.pyc` files written by CPython 3.9 to 3.15, has no third-party dependencies,
 and works both as a command and as a library.
 
 ```console
@@ -29,12 +29,11 @@ def summarize(rows, limit=10):
 | Bytecode written by | Status | Run pycrefine under |
 |---|---|---|
 | Python 3.9 | supported, tested in CI; `async with` is not rebuilt and is reported | any Python 3.9 or later |
-| Python 3.11, 3.12, 3.13, 3.14 | supported, tested in CI | any Python 3.9 or later |
+| Python 3.11, 3.12, 3.13, 3.14, 3.15 | supported, tested in CI | any Python 3.9 or later |
 | Python 3.10 | partial, tested in CI: some `if`/`else` and `try` shapes come out wrong ([known failures](https://github.com/sahebbiswas/pycrefine/blob/main/tests/known_failures.json)) | any Python 3.9 or later |
-| Python 3.15 | reconstructable: code rebuilds under a 3.15 host, plain and async comprehensions, loops, `await`/`yield from`, `async for`/`async with`, lazy imports and unpacking in comprehensions included; not yet tested in CI or read under another host (#419) | Python 3.15 |
 | Python 3.8 and older | not supported | |
 
-pycrefine reads the bytecode of every tested version (3.9 to 3.14) itself, so for those
+pycrefine reads the bytecode of every tested version (3.9 to 3.15) itself, so for those
 it does not matter which Python runs it ([Getting started](https://github.com/sahebbiswas/pycrefine/blob/main/docs/getting-started.md#files-from-another-python-version)).
 Some constructs (`match`, `except*`,
 type parameters, function annotations) are not reconstructed yet; see

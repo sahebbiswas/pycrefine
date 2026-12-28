@@ -21,8 +21,7 @@ pycrefine path/to/__pycache__/settings.cpython-312.pyc -o settings.py
 python -m py_compile settings.py      # check that the result compiles
 ```
 
-Any Python 3.9 or later reads a 3.9–3.14 file, whichever version wrote it (3.15 files
-need a 3.15 host for now); see
+Any Python 3.9 or later reads a 3.9–3.15 file, whichever version wrote it; see
 [Decompile files written by another Python version](#decompile-files-written-by-another-python-version).
 
 ## Recover a project from `__pycache__`
@@ -110,7 +109,7 @@ python -c "import sys; print(int.from_bytes(open(sys.argv[1], 'rb').read(2), 'li
 | 3531 | 3.12 |
 | 3571 | 3.13 |
 | 3627 | 3.14 |
-| 3666 | 3.15 (reconstructable, not yet tested; 3.15 host only) |
+| 3666 | 3.15 |
 | 3419 or lower | 3.8 or older (not supported) |
 
 Pre-release Pythons use numbers between these; pycrefine accepts the whole range of each
@@ -118,9 +117,8 @@ version. A version pycrefine does not support is refused with a message naming i
 
 ## Decompile files written by another Python version
 
-Bytecode from Python 3.9 to 3.14 decompiles under any Python 3.9 or later, whichever version
-wrote it. Python 3.15 bytecode is reconstructable but not yet tested, and for now only
-decompiles under a 3.15 host. To use the writing version anyway, [uv](https://docs.astral.sh/uv/) runs one per
+Bytecode from Python 3.9 to 3.15 decompiles under any Python 3.9 or later, whichever version
+wrote it. To use the writing version anyway, [uv](https://docs.astral.sh/uv/) runs one per
 command and fetches the interpreter if it is missing:
 
 ```bash

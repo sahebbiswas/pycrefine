@@ -143,6 +143,10 @@
       "kind": "pyc",
       "status": "compiles"
     },
+    "tests/fixtures/foreign_pyc/comprehensive.cpython-315.pyc": {
+      "kind": "pyc",
+      "status": "compiles"
+    },
     "tests/fixtures/foreign_pyc/comprehensive.cpython-39.pyc": {
       "kind": "pyc",
       "status": "compiles"
@@ -164,6 +168,10 @@
       "status": "compiles"
     },
     "tests/fixtures/foreign_pyc/simple.cpython-314.pyc": {
+      "kind": "pyc",
+      "status": "compiles"
+    },
+    "tests/fixtures/foreign_pyc/simple.cpython-315.pyc": {
       "kind": "pyc",
       "status": "compiles"
     },
