@@ -31,14 +31,15 @@ class BytecodeInstruction:
 def _const_sort_key(value: Any) -> Tuple[Any, ...]:
     """
     Sort key giving code-object constants one fixed order, whatever mix of types
-    a set holds: None, bool, numbers, str, bytes, complex, tuples, frozensets.
+    a set holds: None, bool, numbers, str, bytes, complex, tuples, frozensets,
+    frozendicts.
 
     Each key starts with a type rank, so values of different types never get
     compared with each other; numbers sort by value (NaN last) and strings and
     bytes naturally, which keeps small sets of the same type in the order a
     person would write them.
     """
-    rank: int = 8
+    rank: int = 9
     payload: Any = repr(value)
     if value is None:
         rank, payload = 0, 0
@@ -65,6 +66,13 @@ def _const_sort_key(value: Any) -> Tuple[Any, ...]:
         rank, payload = 6, tuple(_const_sort_key(v) for v in value)
     elif isinstance(value, (frozenset, set)):
         rank, payload = 7, tuple(sorted(_const_sort_key(v) for v in value))
+    elif type(value).__name__ in ("frozendict", "FrozenDict"):
+        # The repr() fallback would embed a nested set's hash iteration
+        # order. Items stay in insertion order: two frozendicts with the
+        # same items inserted differently render differently, so their keys
+        # must differ too, or a set holding both orders by iteration.
+        rank, payload = 8, tuple((_const_sort_key(k), _const_sort_key(v))
+                                 for k, v in value.items())
     return (rank, payload)
 
 

@@ -1481,6 +1481,43 @@ class TestDeterministicConstants(unittest.TestCase):
         self.assertEqual(
             _const_repr(outer), "frozenset({frozenset({'a'}), frozenset({'a', 'b'}), frozenset({'c', 'd'})})")
 
+    def test_frozendicts_nested_in_sets_have_one_order(self):
+        # A 3.15 frozendict constant holding a frozenset must not sort by its
+        # repr(): that embeds the inner set's hash iteration order, so the
+        # outer order flipped with PYTHONHASHSEED.
+        import os
+        import subprocess
+        import pycrefine
+        from pycrefine.codeobj import FrozenDict
+        from pycrefine.instructions import _const_repr, _const_sort_key
+        pair = [FrozenDict({"x": frozenset({"a", "b"})}), FrozenDict({"x": frozenset({"a", "c"})})]
+        self.assertNotEqual(_const_sort_key(pair[0]), _const_sort_key(pair[1]))
+        self.assertEqual(sorted(pair, key=_const_sort_key), sorted(reversed(pair), key=_const_sort_key))
+        expected = ("frozenset({frozendict({'x': frozenset({'a', 'b'})}), "
+                    "frozendict({'x': frozenset({'a', 'c'})})})")
+        self.assertEqual(_const_repr(frozenset(pair)), expected)
+        # Same items in a different insertion order render differently, so
+        # they must not collide in the sort key either.
+        reordered = [FrozenDict({"a": 1, "b": 2}), FrozenDict({"b": 2, "a": 1})]
+        self.assertNotEqual(_const_sort_key(reordered[0]), _const_sort_key(reordered[1]))
+        self.assertEqual(sorted(reordered, key=_const_sort_key),
+                         sorted(reversed(reordered), key=_const_sort_key))
+        pythonpath = os.path.dirname(os.path.dirname(pycrefine.__file__))
+        code = (
+            "from pycrefine.codeobj import FrozenDict\n"
+            "from pycrefine.instructions import _const_repr\n"
+            "pair = [FrozenDict({'x': frozenset({'a', 'b'})}), "
+            "FrozenDict({'x': frozenset({'a', 'c'})})]\n"
+            "print(_const_repr(frozenset(pair)))\n"
+        )
+        outputs = set()
+        for seed in ("1", "7"):
+            env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONPATH=pythonpath)
+            done = subprocess.run(
+                [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+            outputs.add(done.stdout.strip())
+        self.assertEqual(outputs, {expected})
+
     def test_finite_constants_are_spelled_exactly_like_repr(self):
         from pycrefine import _const_repr
         values = [
