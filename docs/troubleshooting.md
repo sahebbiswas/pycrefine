@@ -54,10 +54,8 @@ wheel (`pycrefine-X.Y.Z-py3-none-any.whl` from PyPI or a release) and run
 
 ### I need several Python versions
 
-For tested bytecode, no: 3.9 to 3.14 files are readable under any Python 3.9 or later.
-3.15 bytecode is reconstructable but not yet tested and, for now, only reads under a
-3.15 host — so a project mixing 3.15 caches with older ones needs that 3.15 host (which
-also reads the older files) until [#419](https://github.com/sahebbiswas/pycrefine/issues/419). To compare with what the
+For tested bytecode, no: 3.9 to 3.15 files are readable under any Python 3.9 or later.
+To compare with what the
 writing version's own `dis` shows, [uv](https://docs.astral.sh/uv/) downloads one on demand:
 `uvx --python 3.12 pycrefine file.pyc`; see
 [Getting started](getting-started.md#files-from-another-python-version).
@@ -175,8 +173,7 @@ python -m py_compile out.py && echo compiles
 1. Check [Limitations](limitations.md): the construct may be a known gap with an open
    issue.
 2. If the bytecode is from Python 3.10, expect more problems: it is only partly
-   supported. 3.15 bytecode has its own known gaps (#419); see
-   [Limitations](limitations.md).
+   supported. See [Limitations](limitations.md) for the known gaps.
 3. Try `--beautification-level none`. If that output is right, the tidy-up step is at
    fault, which is worth reporting.
 4. Narrow it down: compile a small file with just the suspicious function

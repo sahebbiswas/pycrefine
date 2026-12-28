@@ -15,7 +15,7 @@ Every run builds the sdist and wheel once and checks them before anything is upl
 1. `twine check --strict` on both files, and on a release, that the tag is `v` + the
    package version.
 2. The wheel and the sdist are each installed into a clean virtual environment on
-   Python 3.9 and 3.14. The `pycrefine` command decompiles a sample and the output must
+   Python 3.9 and 3.15 (the oldest and newest tested versions). The `pycrefine` command decompiles a sample and the output must
    match the source's AST, and then the whole test suite runs against the installed
    package from outside the checkout (`PYCREFINE_REQUIRE_INSTALLED=1` makes
    `tests/conftest.py` fail the run if `pycrefine` would come from the source tree).

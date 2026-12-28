@@ -19,7 +19,7 @@ def _sources():
 
 
 # Opcode names the table registers that the running interpreter may not have: they belong
-# to another supported Python (CPython 3.9 to 3.14) or are specialized forms. A name that is
+# to another supported Python (CPython 3.9 to 3.15) or are specialized forms. A name that is
 # neither here nor in this interpreter's `dis.opmap` is a typo or a made-up opcode. The list
 # is the registered names that some supported version has and another lacks, so check a new
 # entry against `dis.opmap` of the version it comes from (`LOAD_FAST_BORROW_LOAD_FAST_BORROW`,

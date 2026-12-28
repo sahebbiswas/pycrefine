@@ -41,6 +41,14 @@
       "sha256": "b92f8adb06f59e13ac31a2d20f8e388de8e4640eb98921d22a016434b199345d",
       "source_sha256": "dc53560d86ef70388b114ca25af32226e9a9757868be361be3f6e24ae3f34bfb"
     },
+    "comprehensive.cpython-315.pyc": {
+      "source": "corpus/comprehensive.py",
+      "python": "3.15",
+      "cpython": "3.15.3",
+      "magic": 3666,
+      "sha256": "4cc24d65980019571632f692d10f2f6184bba9ddaec8487cb36c19227c383013",
+      "source_sha256": "dc53560d86ef70388b114ca25af32226e9a9757868be361be3f6e24ae3f34bfb"
+    },
     "comprehensive.cpython-39.pyc": {
       "source": "corpus/comprehensive.py",
       "python": "3.9",
@@ -87,6 +95,14 @@
       "cpython": "3.14.6",
       "magic": 3627,
       "sha256": "9aa9925a12938006c6fe5c03b737b3fe69d2ff50cb6ce0ad45a282476e420351",
+      "source_sha256": "25186d8f3d2942bb24ea50f1c3996efe54f3f27c63ad1bc15487b5bed4a9d368"
+    },
+    "simple.cpython-315.pyc": {
+      "source": "corpus/simple.py",
+      "python": "3.15",
+      "cpython": "3.15.3",
+      "magic": 3666,
+      "sha256": "bfd633ab66211f0d79e1d7428bedbf0a65463c9b209208a851a649c61f18ee62",
       "source_sha256": "25186d8f3d2942bb24ea50f1c3996efe54f3f27c63ad1bc15487b5bed4a9d368"
     },
     "simple.cpython-39.pyc": {

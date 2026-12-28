@@ -51,7 +51,6 @@ class TestTable(unittest.TestCase):
         self.assertEqual({by_tag[t] for t in ("3.13", "3.14", "3.15")}, {"Decompiler314"})
 
     def test_every_tested_version_reads_across_hosts(self):
-        # A reconstructable version being brought up (3.15, #419) may not read across hosts yet.
         self.assertEqual([row.tag for row in vs.VERSIONS if row.cross_host],
                          [row.tag for row in vs.VERSIONS if row.support == vs.TESTED])
 

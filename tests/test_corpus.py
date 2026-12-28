@@ -13,7 +13,7 @@ cd = importlib.util.module_from_spec(_spec)
 sys.modules["check_differential_corpus"] = cd
 _spec.loader.exec_module(cd)
 
-VERSIONS = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+VERSIONS = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 
 
 def _tuple(tag):

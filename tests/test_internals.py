@@ -106,22 +106,13 @@ class TestDecompilerDispatch(unittest.TestCase):
         self._check_version_dispatch(3627, "314", "Decompiler314")
 
     def test_version_dispatch_315(self):
-        """Python 3.15 magic range -> Decompiler314 (reconstructable, #413).
+        """Python 3.15 magic range -> Decompiler314, on any host (#419).
 
-        No 3.15 fixture yet (#419); the 3.14 payload parses under the 3.15 row,
-        which is enough to prove routing on a 3.15 host. Another host is refused
-        by ``get_decompiler`` itself, before any decompilation is attempted.
+        The committed 3.15 fixture is the payload: the opcode tables let a
+        host of another version read it, so routing no longer needs a 3.15
+        interpreter (tests/test_cross_host.py compares the output itself).
         """
-        if sys.version_info[:2] == (3, 15):
-            self._check_version_dispatch(3666, "314", "Decompiler314")
-            return
-        pyc = self._make_pyc_with_magic(3666, "314")
-        try:
-            with self.assertRaisesRegex(ValueError, "can only be read under Python 3.15"):
-                get_decompiler(pyc)
-        finally:
-            if os.path.exists(pyc):
-                os.unlink(pyc)
+        self._check_version_dispatch(3666, "315", "Decompiler314")
 
     def test_magic_to_version(self):
         from pycrefine import _get_python_version_from_magic as v
@@ -197,6 +188,21 @@ class TestMarshalParser(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(MarshalParser(marshal.dumps(value)).load(), value)
 
+
+    def test_load_frozendict(self):
+        # TYPE_FROZENDICT '}' (3.15+, marshal v6): dict-shaped, TYPE_NULL ends it.
+        # A host without the builtin gets the stand-in, which reprs and hashes
+        # like the real frozendict so a constant renders as the call.
+        value = self._make_parser(b"}" + b"\xda\x01a" + b"i" + struct.pack("<i", 1) + b"0").load()
+        self.assertEqual(value, {"a": 1})
+        self.assertEqual(repr(value), "frozendict({'a': 1})")
+        self.assertEqual(hash(value), hash(type(value)({"a": 1})))
+        self.assertEqual(repr(self._make_parser(b"}0").load()), "frozendict({})")
+        # Rendered through the constant rules, so an infinity inside one is a
+        # literal, not the bare name ``inf``.
+        from pycrefine.instructions import _const_repr
+        crafted = self._make_parser(b"}" + b"\xda\x01a" + b"g" + struct.pack("<d", float("inf")) + b"0").load()
+        self.assertEqual(_const_repr(crafted), "frozendict({'a': 1e400})")
 
     def test_load_slice(self):
         # TYPE_SLICE (3.14+): start, stop, step

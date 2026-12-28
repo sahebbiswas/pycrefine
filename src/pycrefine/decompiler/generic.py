@@ -126,7 +126,9 @@ _AS_CLEANUP_LENGTH = 3   # LOAD_CONST None; STORE name; DELETE name
 _AS_CLEANUP_OPS = ("STORE_FAST", "DELETE_FAST", "STORE_NAME", "DELETE_NAME", "STORE_DEREF", "DELETE_DEREF",
                    "STORE_GLOBAL", "DELETE_GLOBAL")
 
-_NO_SOURCE_OPS = frozenset(("RETURN_GENERATOR", "GEN_START", "EXTENDED_ARG", "LOAD_LOCALS", "POP_BLOCK"))
+# TRACE_RECORD (3.15) is tracing instrumentation the compiler may leave in a .pyc: no source.
+_NO_SOURCE_OPS = frozenset(("RETURN_GENERATOR", "GEN_START", "EXTENDED_ARG", "LOAD_LOCALS", "POP_BLOCK",
+                           "TRACE_RECORD"))
 
 
 # Opcode name -> name of the handler method. Built once, merged per backend class by

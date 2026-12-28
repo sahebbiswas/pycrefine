@@ -1,6 +1,6 @@
 """Code-object helpers shared by the loader and the decompilers (``ForeignCode`` for foreign-version .pyc files)."""
 import types
-from typing import Any
+from typing import Any, Dict
 
 
 class ForeignCode:
@@ -19,6 +19,23 @@ class ForeignCode:
 
     def __repr__(self) -> str:
         return f"<ForeignCode {self.co_name!r}>"
+
+
+class FrozenDict(Dict[Any, Any]):
+    """
+    A ``frozendict`` constant read from another Python version's marshal data.
+
+    Only 3.15 has the builtin, so a host without it cannot build the real
+    thing; this dict subclass carries the same items, hashes like the real
+    ``frozendict`` (so it can sit in a frozenset constant), and reprs the way
+    the reconstructed source must spell it.
+    """
+
+    def __hash__(self) -> int:  # type: ignore[override]  # dict is unhashable; frozendict is not
+        return hash(frozenset(self.items()))
+
+    def __repr__(self) -> str:
+        return f"frozendict({dict.__repr__(self)})"
 
 
 def _is_code(obj: Any) -> bool:
