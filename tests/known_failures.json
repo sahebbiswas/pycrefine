@@ -30,13 +30,6 @@
       ]
     },
     {
-      "issue": 424,
-      "reason": "3.15 emits one NOP where 3.14 emits two for a try/except nested in a try/finally, so the two try statements merge into one",
-      "tests": [
-        "tests/test_nested_try.py::TestNestedTryFinally::test_except_inside_finally_body_end"
-      ]
-    },
-    {
       "issue": 427,
       "reason": "the compiler copies the code after a conditional expression in an f-string field into each branch, and the decompiler rebuilds the branches around the whole f-string instead of folding the conditional back into the field",
       "tests": [

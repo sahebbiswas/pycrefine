@@ -993,6 +993,19 @@ class DecompilerGeneric(DecompilerBase):
             released.add(instrs[end].offset)
         return gone, released
 
+    def _first_body_offset(self) -> int:
+        """Offset of the first instruction after the opening RESUME.
+
+        That is 2 while RESUME is one code unit, and 4 on 3.15, whose RESUME
+        carries a cache entry (#424).  A try (or `while True:`) that is the
+        whole body opens with its NOP there, so the checks that used to spell
+        the offset as 2 ask here instead.
+        """
+        instrs = self.instructions
+        if len(instrs) > 1 and instrs[0].opname == "RESUME":
+            return instrs[1].offset
+        return 2
+
     def decompile(self) -> str:
         """
         Decompile the stored code object into a human-readable Python source string.
@@ -4573,7 +4586,7 @@ class DecompilerGeneric(DecompilerBase):
                            if ins.opname == "NOP" and self._with_exit_call_at(k + 1) is not None}
         self.prescan.try_nop_offsets = set()
         for ins in instrs:
-            if ins.opname != "NOP" or ins.offset == 2:
+            if ins.opname != "NOP" or ins.offset == self._first_body_offset():
                 continue
             # The instruction right after this NOP (offset + 2) should be the
             # start of a try-covered range.
@@ -5080,7 +5093,7 @@ class DecompilerGeneric(DecompilerBase):
         instrs = self.instructions
         for ins in instrs:
             if ins.offset > merge_off and ins.opname == "NOP" and (
-                    ins.offset in self.prescan.try_nop_offsets or ins.offset == 2):
+                    ins.offset in self.prescan.try_nop_offsets or ins.offset == self._first_body_offset()):
                 return ins.offset
         for ins in instrs:
             if ins.offset > merge_off and (
@@ -5149,10 +5162,11 @@ class DecompilerGeneric(DecompilerBase):
             self.emit.deferred_finally_lines[merge_off] = lines
 
     def _try_entry_nops(self) -> List[int]:
-        """The offsets of the NOPs that open a try, the one at offset 2 included."""
+        """The offsets of the NOPs that open a try, the body-opening one included."""
         nops = list(self.prescan.try_nop_offsets)
-        if any(ins.offset == 2 and ins.opname == "NOP" for ins in self.instructions):
-            nops.append(2)
+        first = self._first_body_offset()
+        if any(ins.offset == first and ins.opname == "NOP" for ins in self.instructions):
+            nops.append(first)
         return nops
 
     def _scan_to_return_or_handler(self, start: int) -> Optional[int]:
@@ -5306,7 +5320,7 @@ class DecompilerGeneric(DecompilerBase):
             outer = None if inner is None else by_off.get(inner - 2)
             if (outer is None or outer.opname != "NOP" or outer.offset in self.prescan.nop_to_push_exc
                     or outer.offset in self.prescan.nop_to_finally_merge
-                    or not (outer.offset == 2 or outer.offset in self.prescan.try_nop_offsets)):
+                    or not (outer.offset == self._first_body_offset() or outer.offset in self.prescan.try_nop_offsets)):
                 continue
             self.prescan.nop_to_finally_merge[outer.offset] = merge
             self.prescan.outer_finally_merges.add(merge)
@@ -5318,8 +5332,10 @@ class DecompilerGeneric(DecompilerBase):
         When a `try` body starts with, and is nothing but, another `try`, the exception table
         covers none of the outer body: the inner body belongs to the inner handler, and the
         outer handlers are reached only from inside the inner handler's section. Such a
-        handler starts after the inner one, and every range that leads to it begins in the
-        inner handler's section.
+        handler starts after the inner one, and every range that leads to it begins at or
+        after the end of the inner body. The inner try may have only a `finally`, whose
+        handler is a suppressed re-raise wrapper rather than a real `except` handler: the
+        outer handlers are then reached from the inline `finally` body and that wrapper.
         """
         by_off = {ins.offset: ins for ins in self.instructions}
         # (a range that is only the inner try's NOP, which 3.10's block stack gives to the outer handler, protects no body)
@@ -5328,7 +5344,9 @@ class DecompilerGeneric(DecompilerBase):
         inner_handlers = {}
         for nop in self.prescan.try_nop_offsets:
             if nop in by_off and by_off[nop].opname == "NOP":
-                cover = next((e.target for e in entries if e.start <= nop + 2 < e.end and e.target in real_push_exc), None)
+                cover = next((e.target for e in entries if e.start <= nop + 2 < e.end
+                              and (e.target in real_push_exc
+                                   or e.target in self.prescan.suppress_push_exc_offsets)), None)
                 if cover is not None:
                     inner_handlers[nop] = cover
         taken = set(inner_handlers.values())
@@ -5349,8 +5367,19 @@ class DecompilerGeneric(DecompilerBase):
                                and all(body_end <= e.start < b for e in entries if e.target == b)), default=None)
                 if handler is None:
                     break
+                # A `pass` as the first statement of the outer body is a NOP before
+                # the inner one too, but the exception table covers it with the
+                # outer handler: it is protected body code, not the outer marker
+                # (which no range covers). The real outer NOP is before it and is
+                # mapped by its own protected range.
+                if any(e.start <= outer.offset < e.end and e.target == handler for e in every):
+                    break
                 found[outer.offset] = handler
-                inner_of_outer[handler] = inner_handler
+                # Only a real inner handler rejoins where the outer one does: a
+                # finally-only inner try rejoins at its inline finally body, and
+                # the outer handler keeps its own merge label and indent.
+                if inner_handler in real_push_exc:
+                    inner_of_outer[handler] = inner_handler
                 taken.add(handler)
                 inner, inner_handler = outer.offset, handler
         return found, inner_of_outer
@@ -7076,7 +7105,7 @@ class DecompilerGeneric(DecompilerBase):
 
         # try/except/finally structural blocks.
         # Modern CPython (3.11+) exception handling structure:
-        #   offset 2:  NOP                         ← try body start marker
+        #   first:     NOP                         ← try body start marker
         #   ...        <try body instructions>
         #              RETURN_CONST None            ← normal exit (suppress)
         #   >> N:      PUSH_EXC_INFO               ← except-handler entry
@@ -9162,20 +9191,24 @@ class DecompilerGeneric(DecompilerBase):
         opname = instr.opname
         # NOP in CPython 3.11+ serves several roles:
         #   1. try-block entry marker — any NOP whose offset is in
-        #      _try_nop_offsets (which includes offset 2 for the outermost
+        #      _try_nop_offsets (which includes the body-opening NOP for the outermost
         #      try, plus any inner NOPs detected by _prescan_try_structure).
         #   2. while-True loop header — when the NOP is the body_start of a
         #      while-True loop identified by _prescan_while_loops (sentinel -1).
         # Regular while-loops (while cond: body) do NOT trigger here; they
         # are detected retroactively by the JUMP_BACKWARD handler.
-        # Offset 2 is the outermost try's NOP unless the prescan found it heads a
-        # `while True:` loop (the loop's own NOP precedes its back-edge target).
+        # The body-opening NOP is the outermost try's only when the prescan tied it to a
+        # handler or a finally merge: a leading `pass` is a NOP at the same offset, and
+        # nothing maps it, while the try after it has a NOP of its own.  (The outer try
+        # of a nested pair is mapped by _prescan_outer_finally / _outer_handler_map.)
         heads_while_true = instr.offset not in self.prescan.try_nop_offsets and any(
             go == -1 and bs in (instr.offset, instr.offset + 2)
             for bs, go in self.prescan.while_header_targets.items()
         )
         is_try_nop = (
-            (instr.offset == 2 and not heads_while_true) or
+            (instr.offset == self._first_body_offset() and not heads_while_true
+             and (instr.offset in self.prescan.nop_to_push_exc
+                  or instr.offset in self.prescan.nop_to_finally_merge)) or
             instr.offset in self.prescan.try_nop_offsets
         )
         if is_try_nop:
@@ -9196,7 +9229,7 @@ class DecompilerGeneric(DecompilerBase):
                                 break
                 # Only emit try: if not already inside a try block
                 already_in_try = any(b[1] in ("try_body",) for b in self.blocks)
-                if not already_in_try or instr.is_jump_target or instr.offset != 2:
+                if not already_in_try or instr.is_jump_target or instr.offset != self._first_body_offset():
                     self._append_reconstructed("try:")
                     if next_pei > 0:
                         self.emit.pei_indents[next_pei] = self.indent_level
@@ -9236,7 +9269,7 @@ class DecompilerGeneric(DecompilerBase):
         #       actual back-edge target (body_start, is_jt=True).  The prescan
         #       stores body_start (the JUMP_BACKWARD target), so we also match when
         #       instr.offset + 2 is in _while_true_body_starts.
-        #   (c) offset == 2: the entire function body is an unconditional loop
+        #   (c) the body-opening NOP: the entire function body is an unconditional loop
         #       (old fallback path, kept for older Python version compatibility).
         _while_header_targets = self.prescan.while_header_targets
         _while_true_body_starts = {
@@ -9248,7 +9281,18 @@ class DecompilerGeneric(DecompilerBase):
         #         precedes the actual JUMP_BACKWARD target by 2 bytes, but has is_jt=False).
         nop_is_while_true = instr.offset in _while_true_body_starts
         nop_body_start = instr.offset  # actual back-edge target for loop_end search
-        if not nop_is_while_true and (instr.offset + 2) in _while_true_body_starts:
+        # Case B only when the body_start is a body instruction, or the NOP of a
+        # try that opens the loop body: on 3.14+ the body_start is the loop's
+        # own NOP, so a `pass` right before the loop would otherwise match
+        # case B and wrap it in a second `while True:`.
+        after = next((ins for ins in self.instructions
+                      if ins.offset == instr.offset + 2), None)
+        after_is_try_nop = after is not None and (
+            after.offset in self.prescan.try_nop_offsets
+            or after.offset in self.prescan.nop_to_push_exc
+            or after.offset in self.prescan.nop_to_finally_merge)
+        if (not nop_is_while_true and (instr.offset + 2) in _while_true_body_starts
+                and after is not None and (after.opname != "NOP" or after_is_try_nop)):
             nop_is_while_true = True
             nop_body_start = instr.offset + 2
 
@@ -9268,10 +9312,22 @@ class DecompilerGeneric(DecompilerBase):
             self.prescan.while_true_ends = _wte
             return
 
-        # Old offset-2 fallback: function body IS a while-True loop but was not
+        # Old body-opening fallback: function body IS a while-True loop but was not
         # caught by _prescan_while_loops (e.g., no is_jump_target on the NOP).
-        if instr.offset == 2:
-            if self._has_jump_backward() and not self._loop_cond_before_body(instr.offset + 2):
+        # The back-edge must land on this NOP (3.15) or on the body instruction
+        # right after it: a leading `pass` before a `for`/`while` loop also has a
+        # backward jump in the body, but its target is that loop's own head (a
+        # FOR_ITER, a guard, or the loop's NOP), not this one.
+        if instr.offset == self._first_body_offset():
+            back_targets = {self._get_jump_target(ins) for ins in self.instructions
+                            if self._is_backward_instruction(ins)}
+            after = next((ins for ins in self.instructions
+                          if ins.offset == instr.offset + 2), None)
+            heads_loop = instr.offset in back_targets or (
+                instr.offset + 2 in back_targets
+                and instr.offset + 2 not in _while_header_targets
+                and after is not None and after.opname != "NOP")
+            if heads_loop and not self._loop_cond_before_body(instr.offset + 2):
                 self._append_reconstructed("while True:")
                 self.indent_level += 1
                 end_offset = self._find_jump_backward_end()
