@@ -74,13 +74,31 @@ class TestValueExpressions(unittest.TestCase):
         self.assert_same_results(src, "[q(n, lambda *a, **k: (a, k), (1, 2)) for n in (0, 1)]",
                                  "[r(n, lambda *a: a) for n in ('r2', 'x')]")
 
-    @unittest.skipIf(sys.version_info[:2] in ((3, 10), (3, 12), (3, 13), (3, 14)),
-                     "3.10 and 3.12+ copy the code after the expression into each branch")
     def test_conditional_in_an_fstring_field(self):
+        # #427: 3.10 and 3.12+ copy the code after the conditional into
+        # each branch; the fold puts the conditional back in the field.
         out = self.assert_same_results(
             "def f(n, name):\n    return f\"{n * 2} {name.title()} {n if n > 40 else 0} {{literal}}\"\n",
             "[f(n, 'w') for n in (42, 3)]")
         self.assertIn("n if n > 40 else 0", out)
+        self.assertEqual(out.count("return"), 1, out)
+
+    def test_conditional_with_a_copied_tail(self):
+        # The same copied tail after a conversion and a call argument.
+        out = self.assert_same_results(
+            "def f(n):\n    return f'a {n if n > 40 else 0!r} b'\n",
+            "[f(n) for n in (42, 3)]")
+        self.assertIn("n if n > 40 else 0!r", out)
+        out = decompile("def f(n):\n    print(n if n > 40 else 0)\n")
+        self.assertIn("print(n if n > 40 else 0)", out)
+
+    def test_statement_arms_keep_their_statements(self):
+        # An if/else whose arms build the whole f-string is not folded:
+        # each arm finishes deeper than the conditional value alone.
+        out = self.assert_same_results(
+            "def f(n, c):\n    if c:\n        return f'a {n} b'\n    return f'a {0} b'\n",
+            "[f(3, c) for c in (0, 1)]")
+        self.assertIn("if c:", out)
 
 
 if __name__ == "__main__":
