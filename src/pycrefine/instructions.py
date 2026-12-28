@@ -141,14 +141,19 @@ def _signature_value(value: Any) -> Any:
 
     ``1 == True`` and ``0.0 == -0.0``, so comparing raw constant values
     merges tails that return different constants (#441 review); the type
-    and repr keep them apart, recursively inside container constants.
+    and spelling keep them apart, recursively inside container constants.
+    Floats and complex values go through ``_const_repr`` because ``repr``
+    hides the sign of a NaN (or a NaN component), which would merge
+    opposite-sign NaN constants.
     """
     if isinstance(value, tuple):
         return ("tuple", tuple(_signature_value(v) for v in value))
     if isinstance(value, (frozenset, set)):
         return (type(value).__name__,
                 tuple(sorted((_signature_value(v) for v in value), key=repr)))
-    if isinstance(value, (bool, int, float, complex, str, bytes, type(None))):
+    if isinstance(value, (float, complex)):
+        return (type(value).__name__, _const_repr(value))
+    if isinstance(value, (bool, int, str, bytes, type(None))):
         return (type(value).__name__, repr(value))
     return value
 

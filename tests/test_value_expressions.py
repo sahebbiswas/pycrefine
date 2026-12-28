@@ -126,6 +126,31 @@ class TestValueExpressions(unittest.TestCase):
             "    return (*b,)\n",
             "[f(c, [1], [2], None) for c in (1, 0)]")
         self.assertIn("if c:", out)
+        # Opposite-sign NaN constants: repr() hides the sign, so a
+        # repr-based tail signature merges them and one sign is lost.
+        out = decompile(
+            "def f(c, a, b):\n    if c:\n"
+            "        return (a, 1e308 * 10 - 1e308 * 10)\n"
+            "    return (b, -(1e308 * 10 - 1e308 * 10))\n")
+        self.assertIn("if c:", out)
+        self.assertIn("float('-nan')", out)
+        self.assertIn("float('nan')", out)
+        out = decompile(
+            "def f(c, a, b):\n    if c:\n"
+            "        return (a, (1e308 * 10 - 1e308 * 10) + 1j)\n"
+            "    return (b, -(1e308 * 10 - 1e308 * 10) + 1j)\n")
+        self.assertIn("if c:", out)
+        self.assertIn("complex(float('-nan'), 1.0)", out)
+        self.assertIn("complex(float('nan'), 1.0)", out)
+        # The imaginary component's NaN sign is likewise preserved.
+        import math  # pylint: disable=import-outside-toplevel
+        from pycrefine.instructions import _signature_value  # pylint: disable=import-outside-toplevel
+        pos_nan = float("nan")
+        neg_nan = math.copysign(pos_nan, -1.0)
+        self.assertNotEqual(_signature_value(pos_nan),
+                            _signature_value(neg_nan))
+        self.assertNotEqual(_signature_value(complex(1.0, pos_nan)),
+                            _signature_value(complex(1.0, neg_nan)))
 
 
 if __name__ == "__main__":
