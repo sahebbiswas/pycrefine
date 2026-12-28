@@ -101,6 +101,24 @@ class TestNestedTryExcept(_Base):
         self.assertEqual(out.count("try:"), 2)
         self.assertLess(out.index("finally:"), out.index("except ValueError"))
 
+    def test_pass_before_inner_finally(self):
+        # A `pass` first in the outer body is a protected NOP before the inner
+        # try's NOP; it is not a third try marker (#436 review).
+        src = ("def g(f, o):\n    try:\n        pass\n        try:\n            f()\n        finally:\n"
+               "            o.append('fin')\n    except ValueError:\n        o.append('outer')\n"
+               "    return o\n"
+               "def bad():\n    raise ValueError\n")
+        out = self.assert_same_results(src, "g(lambda: 0, [])", "g(bad, [])")
+        self.assertEqual(out.count("try:"), 2)
+
+    def test_pass_before_inner_except(self):
+        src = ("def g(f, o):\n    try:\n        pass\n        try:\n            f()\n"
+               "        except ValueError:\n            o.append('inner')\n"
+               "    except KeyError:\n        o.append('outer')\n    return o\n"
+               "def bad():\n    raise ValueError\n")
+        out = self.assert_same_results(src, "g(lambda: 0, [])", "g(bad, [])")
+        self.assertEqual(out.count("try:"), 2)
+
 
 class TestLeadingPass(_Base):
     """A leading `pass` is a NOP at the body-opening offset, like a try or

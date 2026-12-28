@@ -5367,6 +5367,13 @@ class DecompilerGeneric(DecompilerBase):
                                and all(body_end <= e.start < b for e in entries if e.target == b)), default=None)
                 if handler is None:
                     break
+                # A `pass` as the first statement of the outer body is a NOP before
+                # the inner one too, but the exception table covers it with the
+                # outer handler: it is protected body code, not the outer marker
+                # (which no range covers). The real outer NOP is before it and is
+                # mapped by its own protected range.
+                if any(e.start <= outer.offset < e.end and e.target == handler for e in every):
+                    break
                 found[outer.offset] = handler
                 # Only a real inner handler rejoins where the outer one does: a
                 # finally-only inner try rejoins at its inline finally body, and
