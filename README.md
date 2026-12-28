@@ -31,7 +31,7 @@ def summarize(rows, limit=10):
 | Python 3.9 | supported, tested in CI; `async with` is not rebuilt and is reported | any Python 3.9 or later |
 | Python 3.11, 3.12, 3.13, 3.14 | supported, tested in CI | any Python 3.9 or later |
 | Python 3.10 | partial, tested in CI: some `if`/`else` and `try` shapes come out wrong ([known failures](https://github.com/sahebbiswas/pycrefine/blob/main/tests/known_failures.json)) | any Python 3.9 or later |
-| Python 3.15 | reconstructable, not yet tested: code rebuilds under a 3.15 host, plain and async comprehensions, loops, `await`/`yield from`, `async for`/`async with` and lazy imports included; unpacking in comprehensions is a known gap (#418–#419) | Python 3.15 |
+| Python 3.15 | reconstructable: code rebuilds under a 3.15 host, plain and async comprehensions, loops, `await`/`yield from`, `async for`/`async with`, lazy imports and unpacking in comprehensions included; not yet tested in CI or read under another host (#419) | Python 3.15 |
 | Python 3.8 and older | not supported | |
 
 pycrefine reads the bytecode of every tested version (3.9 to 3.14) itself, so for those

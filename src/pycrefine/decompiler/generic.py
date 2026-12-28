@@ -270,7 +270,7 @@ _STACKSINK_OPS = frozenset((
     "RETURN_VALUE", "RETURN_CONST", "YIELD_VALUE", "AWAIT_EXPR", "YIELD_FROM_EXPR",
     "BUILD_TUPLE", "BUILD_LIST", "BUILD_SET", "BUILD_MAP", "BUILD_CONST_KEY_MAP", "BUILD_STRING",
     "BUILD_SLICE",
-    "LIST_APPEND", "SET_ADD", "MAP_ADD",
+    "LIST_APPEND", "SET_ADD", "MAP_ADD", "LIST_EXTEND", "SET_UPDATE", "DICT_UPDATE",
     "UNARY_NEGATIVE", "UNARY_POSITIVE", "UNARY_INVERT", "UNARY_NOT",
     "CALL_INTRINSIC_1", "TO_BOOL",
     "FORMAT_VALUE", "FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE", "CALL_FUNCTION_EX", "CALL_KW",
@@ -2714,9 +2714,12 @@ class DecompilerGeneric(DecompilerBase):
 
     # ── PEP 709 inlined comprehensions (3.12+) ─────────────────────────
 
-    _COMP_KINDS = {"BUILD_LIST": ("[", "]", "LIST_APPEND"),
-                   "BUILD_SET": ("{", "}", "SET_ADD"),
-                   "BUILD_MAP": ("{", "}", "MAP_ADD")}
+    # BUILD_* -> (open, close, element accumulator, unpacking accumulator,
+    # unpacking star). The unpacking accumulator is 3.15's PEP 798 element
+    # (``[*x for x in nested]``, ``{**x for x in nested}``, #418).
+    _COMP_KINDS = {"BUILD_LIST": ("[", "]", "LIST_APPEND", "LIST_EXTEND", "*"),
+                   "BUILD_SET": ("{", "}", "SET_ADD", "SET_UPDATE", "*"),
+                   "BUILD_MAP": ("{", "}", "MAP_ADD", "DICT_UPDATE", "**")}
     _COMP_SKIP = ("NOP", "CACHE", "NOT_TAKEN", "TO_BOOL")
 
     def _collapse_inlined_comprehensions(self):
@@ -2844,7 +2847,7 @@ class DecompilerGeneric(DecompilerBase):
                 and instrs[k + 1].opname in self._COMP_KINDS and not instrs[k + 1].arg
                 and instrs[k + 2].opname == "SWAP"):
             return None
-        open_, close, acc_op = self._COMP_KINDS[instrs[k + 1].opname]
+        open_, close, acc_op, unpack_op, star = self._COMP_KINDS[instrs[k + 1].opname]
         k += 3
         if k < n_ins and instrs[k].opname == "GET_ITER":   # 3.13
             k += 1
@@ -2886,7 +2889,7 @@ class DecompilerGeneric(DecompilerBase):
         if sorted(restored) != sorted(saved):
             return None
 
-        parsed = self._parse_comprehension_body(body, head, acc_op)
+        parsed = self._parse_comprehension_body(body, head, acc_op, unpack_op, star)
         if parsed is None:
             return None
         first_target, clauses, element, is_async = parsed
@@ -3044,7 +3047,7 @@ class DecompilerGeneric(DecompilerBase):
                 raise DecompilationError(diagnostic)
         return [str(v) for v in sub.stack]
 
-    def _parse_comprehension_body(self, body: list, head, acc_op: str):
+    def _parse_comprehension_body(self, body: list, head, acc_op: str, unpack_op: str, star: str):
         """
         Parse the loop body of an inlined comprehension into
         (first_target, clauses_text, element_text), or None.
@@ -3081,17 +3084,23 @@ class DecompilerGeneric(DecompilerBase):
                     (body[k].opname.startswith("POP_JUMP_IF") and filter_form(k))
                     # The comprehension's own append reaches below one iterator per loop; a
                     # shallower one builds a display inside the element (``[*xs, i]``).
-                    or (body[k].opname == acc_op and int(body[k].arg or 0) == len(heads) + 1)
+                    or (body[k].opname in (acc_op, unpack_op)
+                        and int(body[k].arg or 0) == len(heads) + 1)
                     or (body[k].opname == "GET_ITER" and k + 1 < n and body[k + 1].opname == "FOR_ITER")):
                 k += 1
             if k >= n:
                 return None
             ctl = body[k]
-            if ctl.opname == acc_op:
-                vals = self._eval_comp_slice(body[pos:k], 2 if acc_op == "MAP_ADD" else 1, ctl)
+            if ctl.opname in (acc_op, unpack_op):
+                vals = self._eval_comp_slice(body[pos:k], 2 if ctl.opname == "MAP_ADD" else 1, ctl)
                 if vals is None:
                     return None
-                element = f"{vals[0]}: {vals[1]}" if acc_op == "MAP_ADD" else _without_await_parentheses(vals[0])
+                if ctl.opname == unpack_op:
+                    element = self._unpacked(star, _without_await_parentheses(vals[0]))
+                elif acc_op == "MAP_ADD":
+                    element = f"{vals[0]}: {vals[1]}"
+                else:
+                    element = _without_await_parentheses(vals[0])
                 # The rest must be the back-jumps closing each nested loop.
                 rest = [x for x in body[k + 1:] if x.opname not in self._COMP_SKIP]
                 expect = list(reversed(heads))

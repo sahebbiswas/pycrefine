@@ -90,7 +90,7 @@ Support for a new CPython has these parts, in this order:
    of versions per behaviour) and ask `self._supports("name")` in the decompiler; do not compare
    `target_version` tuples.
 2. **A backend.** Start from the closest one: `Decompiler311Plus` covers 3.10–3.12 and
-   `Decompiler314` covers 3.13–3.14 (and provisionally 3.15, #418–#419). Copy only what differs. Opcodes that were renamed
+   `Decompiler314` covers 3.13–3.14 (and provisionally 3.15, #419). Copy only what differs. Opcodes that were renamed
    or fused (the 3.13 `LOAD_FAST_LOAD_FAST` family, 3.14's `LOAD_SPECIAL`) are handled by
    `analysis.split_superinstructions`, `_COMPOUND_EXPR_OPS` in `_constants.py`, and the backend.
 3. **Opcode data.** Run `quality/generate_opcode_tables.py` with an interpreter of the new
