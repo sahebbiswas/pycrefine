@@ -144,18 +144,29 @@ def _signature_value(value: Any) -> Any:
     and spelling keep them apart, recursively inside container constants.
     Floats and complex values go through ``_const_repr`` because ``repr``
     hides the sign of a NaN (or a NaN component), which would merge
-    opposite-sign NaN constants.
+    opposite-sign NaN constants. Mappings keep their insertion order:
+    equality ignores it, but the rendered constant does not, so
+    order-differing frozendict tails must stay distinct.
     """
-    if isinstance(value, tuple):
-        return ("tuple", tuple(_signature_value(v) for v in value))
-    if isinstance(value, (frozenset, set)):
-        return (type(value).__name__,
-                tuple(sorted((_signature_value(v) for v in value), key=repr)))
-    if isinstance(value, (float, complex)):
-        return (type(value).__name__, _const_repr(value))
-    if isinstance(value, (bool, int, str, bytes, type(None))):
-        return (type(value).__name__, repr(value))
-    return value
+    signature: Any = value
+    if type(value).__name__ in ("frozendict", "FrozenDict") or isinstance(value, dict):
+        signature = (type(value).__name__,
+                     tuple((_signature_value(k), _signature_value(v))
+                           for k, v in value.items()))
+    elif isinstance(value, (list, tuple)):
+        signature = (type(value).__name__,
+                     tuple(_signature_value(v) for v in value))
+    elif isinstance(value, slice):
+        signature = ("slice", _signature_value(value.start),
+                     _signature_value(value.stop), _signature_value(value.step))
+    elif isinstance(value, (frozenset, set)):
+        signature = (type(value).__name__,
+                     tuple(sorted((_signature_value(v) for v in value), key=repr)))
+    elif isinstance(value, (float, complex)):
+        signature = (type(value).__name__, _const_repr(value))
+    elif isinstance(value, (bool, int, str, bytes, type(None))):
+        signature = (type(value).__name__, repr(value))
+    return signature
 
 
 def _copy_signature(instrs: List[BytecodeInstruction]) -> List[Tuple[str, Any]]:

@@ -128,20 +128,22 @@ class TestValueExpressions(unittest.TestCase):
         self.assertIn("if c:", out)
         # Opposite-sign NaN constants: repr() hides the sign, so a
         # repr-based tail signature merges them and one sign is lost.
-        out = decompile(
+        # Execute both branches: substring checks cannot tell which arm
+        # carries which sign.
+        out = self.assert_same_results(
             "def f(c, a, b):\n    if c:\n"
             "        return (a, 1e308 * 10 - 1e308 * 10)\n"
-            "    return (b, -(1e308 * 10 - 1e308 * 10))\n")
+            "    return (b, -(1e308 * 10 - 1e308 * 10))\n",
+            "[__import__('math').copysign(1.0, f(c, 'a', 'b')[1])"
+            " for c in (1, 0)]")
         self.assertIn("if c:", out)
-        self.assertIn("float('-nan')", out)
-        self.assertIn("float('nan')", out)
-        out = decompile(
+        out = self.assert_same_results(
             "def f(c, a, b):\n    if c:\n"
             "        return (a, (1e308 * 10 - 1e308 * 10) + 1j)\n"
-            "    return (b, -(1e308 * 10 - 1e308 * 10) + 1j)\n")
+            "    return (b, -(1e308 * 10 - 1e308 * 10) + 1j)\n",
+            "[__import__('math').copysign(1.0, f(c, 'a', 'b')[1].real)"
+            " for c in (1, 0)]")
         self.assertIn("if c:", out)
-        self.assertIn("complex(float('-nan'), 1.0)", out)
-        self.assertIn("complex(float('nan'), 1.0)", out)
         # The imaginary component's NaN sign is likewise preserved.
         import math  # pylint: disable=import-outside-toplevel
         from pycrefine.instructions import _signature_value  # pylint: disable=import-outside-toplevel
@@ -151,6 +153,22 @@ class TestValueExpressions(unittest.TestCase):
                             _signature_value(neg_nan))
         self.assertNotEqual(_signature_value(complex(1.0, pos_nan)),
                             _signature_value(complex(1.0, neg_nan)))
+        # A frozendict constant's insertion order is part of how it
+        # renders, so order-differing tails must not merge either
+        # (mapping equality ignores order). Same for the other
+        # container constants marshal can carry.
+        from pycrefine.codeobj import FrozenDict  # pylint: disable=import-outside-toplevel
+        self.assertNotEqual(
+            _signature_value(FrozenDict({"a": 1, "b": 2})),
+            _signature_value(FrozenDict({"b": 2, "a": 1})))
+        self.assertNotEqual(
+            _signature_value((FrozenDict({"a": 1, "b": 2}),)),
+            _signature_value((FrozenDict({"b": 2, "a": 1}),)))
+        self.assertNotEqual(_signature_value({"a": 1, "b": 2}),
+                            _signature_value({"b": 2, "a": 1}))
+        self.assertNotEqual(_signature_value([1]), _signature_value([True]))
+        self.assertNotEqual(_signature_value(slice(1)),
+                            _signature_value(slice(True)))
 
 
 if __name__ == "__main__":
