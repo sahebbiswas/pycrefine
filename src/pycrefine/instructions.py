@@ -136,11 +136,29 @@ _COPY_EXPANSIONS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def _signature_value(value: Any) -> Any:
+    """An operand spelled so equal-but-distinct constants stay distinct.
+
+    ``1 == True`` and ``0.0 == -0.0``, so comparing raw constant values
+    merges tails that return different constants (#441 review); the type
+    and repr keep them apart, recursively inside container constants.
+    """
+    if isinstance(value, tuple):
+        return ("tuple", tuple(_signature_value(v) for v in value))
+    if isinstance(value, (frozenset, set)):
+        return (type(value).__name__,
+                tuple(sorted((_signature_value(v) for v in value), key=repr)))
+    if isinstance(value, (bool, int, float, complex, str, bytes, type(None))):
+        return (type(value).__name__, repr(value))
+    return value
+
+
 def _copy_signature(instrs: List[BytecodeInstruction]) -> List[Tuple[str, Any]]:
     """
     Reduce *instrs* to ``(opname, operand)`` pairs that are equal for two compilations
     of the same source: optimizer variants are spelled as their plain forms, no-ops are
     dropped, and jump operands (absolute offsets that differ between copies) are blanked.
+    Operands go through ``_signature_value`` so distinct constants never merge.
     """
     signature: List[Tuple[str, Any]] = []
     for ins in instrs:
@@ -150,13 +168,14 @@ def _copy_signature(instrs: List[BytecodeInstruction]) -> List[Tuple[str, Any]]:
         expansion = _COPY_EXPANSIONS.get(op)
         if expansion is not None:
             names = ins.argval if isinstance(ins.argval, (tuple, list)) else (ins.argval,)
-            signature.extend(zip(expansion, names))
+            signature.extend((name, _signature_value(v))
+                             for name, v in zip(expansion, names))
         elif op == "LOAD_SMALL_INT":
-            signature.append(("LOAD_CONST", ins.arg))
+            signature.append(("LOAD_CONST", _signature_value(ins.arg)))
         elif "JUMP" in op or op in ("FOR_ITER", "SEND"):
             signature.append((op, None))
         else:
-            signature.append((op, ins.argval))
+            signature.append((op, _signature_value(ins.argval)))
     return signature
 
 

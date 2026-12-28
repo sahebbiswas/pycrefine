@@ -90,7 +90,8 @@ class TestValueExpressions(unittest.TestCase):
             "[f(n) for n in (42, 3)]")
         self.assertIn("n if n > 40 else 0!r", out)
         out = decompile("def f(n):\n    print(n if n > 40 else 0)\n")
-        self.assertIn("print(n if n > 40 else 0)", out)
+        self.assertEqual(out.strip(),
+                         "def f(n):\n    print(n if n > 40 else 0)")
 
     def test_statement_arms_keep_their_statements(self):
         # An if/else whose arms build the whole f-string is not folded:
@@ -98,6 +99,32 @@ class TestValueExpressions(unittest.TestCase):
         out = self.assert_same_results(
             "def f(n, c):\n    if c:\n        return f'a {n} b'\n    return f'a {0} b'\n",
             "[f(3, c) for c in (0, 1)]")
+        self.assertIn("if c:", out)
+
+    def test_copied_tail_fold_rejects_unsafe_arms(self):
+        # #441 review: a formatted-fragment arm, tails whose constants
+        # differ only in type/sign, and a LIST_TO_TUPLE tail (replays as
+        # a shadowable tuple() lookup) must stay as statements.
+        out = self.assert_same_results(
+            "def f(c, a, b):\n    if c:\n        return f\"{a!r} x\"\n"
+            "    return f\"{b!s} x\"\n",
+            "[f(c, 'a', 'b') for c in (0, 1)]")
+        self.assertIn("if c:", out)
+        out = self.assert_same_results(
+            "def f(c, a, b):\n    if c:\n        return (a, 1)\n"
+            "    return (b, True)\n",
+            "[(type(v[1]).__name__, v) for v in (f(1, 'a', 'b'),"
+            " f(0, 'a', 'b'))]")
+        self.assertIn("if c:", out)
+        out = self.assert_same_results(
+            "def f(c, a, b):\n    if c:\n        return (a, 0.0)\n"
+            "    return (b, -0.0)\n",
+            "[repr(f(c, 'a', 'b')[1]) for c in (1, 0)]")
+        self.assertIn("if c:", out)
+        out = self.assert_same_results(
+            "def f(c, a, b, tuple):\n    if c:\n        return (*a,)\n"
+            "    return (*b,)\n",
+            "[f(c, [1], [2], None) for c in (1, 0)]")
         self.assertIn("if c:", out)
 
 

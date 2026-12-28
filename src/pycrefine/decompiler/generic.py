@@ -2093,6 +2093,12 @@ class DecompilerGeneric(DecompilerBase):
         """
         if not expr or any(self._is_compound_cjump(x.opname) for x in expr):
             return False  # an and/or arm is the boolop machinery's, not this fold's
+        if any(x.opname in ("FORMAT_VALUE", "FORMAT_SIMPLE", "FORMAT_WITH_SPEC",
+                            "CONVERT_VALUE") for x in expr):
+            # A formatted fragment (`f"{a!r}"` as the whole arm) is an
+            # _FStringField, not a plain value; the ternary renders it as
+            # text and the replayed BUILD_STRING loses the field braces.
+            return False
         if not self._branch_is_expression(expr, expr[-1].offset):
             return False
         depth = 0
@@ -2111,11 +2117,16 @@ class DecompilerGeneric(DecompilerBase):
         # A store or jump in the tail is statements, not a copied tail. A
         # method tail loads a NULL+method pair off the arm value, and a
         # subscript tail (BINARY_OP 26 on 3.14+) binds tighter than the
-        # ternary; replaying either on the ternary misbinds.
-        blocked = ("LOAD_ATTR", "LOAD_METHOD", "GET_ATTR", "BINARY_SUBSCR", "BINARY_SLICE")
+        # ternary; replaying either on the ternary misbinds. A
+        # LIST_TO_TUPLE tail replays as a shadowable `tuple(...)` lookup
+        # once its operand is a ternary instead of a list display.
+        blocked = ("LOAD_ATTR", "LOAD_METHOD", "GET_ATTR", "BINARY_SUBSCR",
+                   "BINARY_SLICE", "LIST_TO_TUPLE")
         if any(x.opname not in _TERNARY_PURE and x.opname != "POP_TOP" for x in tail):
             return False
-        if any(x.opname in blocked or (x.opname == "BINARY_OP" and x.arg == 26) for x in tail):
+        if any(x.opname in blocked or (x.opname == "BINARY_OP" and x.arg == 26)
+               or (x.opname == "CALL_INTRINSIC_1"
+                   and "LIST_TO_TUPLE" in str(x.argrepr)) for x in tail):
             return False
         return any(x.opname in _STACKSINK_OPS for x in tail[:-1])
 
