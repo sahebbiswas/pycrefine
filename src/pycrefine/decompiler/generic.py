@@ -5332,8 +5332,10 @@ class DecompilerGeneric(DecompilerBase):
         When a `try` body starts with, and is nothing but, another `try`, the exception table
         covers none of the outer body: the inner body belongs to the inner handler, and the
         outer handlers are reached only from inside the inner handler's section. Such a
-        handler starts after the inner one, and every range that leads to it begins in the
-        inner handler's section.
+        handler starts after the inner one, and every range that leads to it begins at or
+        after the end of the inner body. The inner try may have only a `finally`, whose
+        handler is a suppressed re-raise wrapper rather than a real `except` handler: the
+        outer handlers are then reached from the inline `finally` body and that wrapper.
         """
         by_off = {ins.offset: ins for ins in self.instructions}
         # (a range that is only the inner try's NOP, which 3.10's block stack gives to the outer handler, protects no body)
@@ -5342,7 +5344,9 @@ class DecompilerGeneric(DecompilerBase):
         inner_handlers = {}
         for nop in self.prescan.try_nop_offsets:
             if nop in by_off and by_off[nop].opname == "NOP":
-                cover = next((e.target for e in entries if e.start <= nop + 2 < e.end and e.target in real_push_exc), None)
+                cover = next((e.target for e in entries if e.start <= nop + 2 < e.end
+                              and (e.target in real_push_exc
+                                   or e.target in self.prescan.suppress_push_exc_offsets)), None)
                 if cover is not None:
                     inner_handlers[nop] = cover
         taken = set(inner_handlers.values())
@@ -5364,7 +5368,11 @@ class DecompilerGeneric(DecompilerBase):
                 if handler is None:
                     break
                 found[outer.offset] = handler
-                inner_of_outer[handler] = inner_handler
+                # Only a real inner handler rejoins where the outer one does: a
+                # finally-only inner try rejoins at its inline finally body, and
+                # the outer handler keeps its own merge label and indent.
+                if inner_handler in real_push_exc:
+                    inner_of_outer[handler] = inner_handler
                 taken.add(handler)
                 inner, inner_handler = outer.offset, handler
         return found, inner_of_outer
