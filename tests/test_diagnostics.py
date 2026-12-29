@@ -240,8 +240,8 @@ class TestCli(unittest.TestCase):
             code, out, err = self._run([], CLEAN_SRC)
         self.assertEqual(code, 0)
         self.assertIn("# pycrefine: 1 place", out)   # after the progress comments (#443)
-        self.assertLess(out.index("[5/5]"), out.index("# pycrefine:"))
-        self.assertIn("x = 1", out)
+        self.assertLess(out.index("# pycrefine:"), out.index("x = 1"))
+        self.assertLess(out.index("x = 1"), out.index("[5/5]"))
         self.assertIn("Warning: unsupported_opcode", err)
 
     def test_strict_failure_exits_3(self):

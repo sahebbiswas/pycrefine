@@ -4,7 +4,7 @@ import importlib
 import os
 import sys
 import traceback
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 from .diagnostics import DecompilationError, comment_block
 from .loader import get_decompiler
 
@@ -42,13 +42,21 @@ def _silence_stdout() -> None:
         os.close(null)
 
 
+def _try_write_stdout(text: str) -> Optional[OSError]:
+    """Write *text* to stdout exactly and flush; return the write error, if any, instead of exiting."""
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except OSError as e:
+        return e
+    return None
+
+
 def _write_stdout(text: str, what: str = "the decompiled source") -> None:
     """Print *text*; a failure to write (a closed pipe, say) exits with status 1 and its own message."""
-    try:
-        print(text)
-        sys.stdout.flush()
-    except OSError as e:  # the input was read fine, so this is not a read error
-        print(f"Error: could not write {what} to standard output: {e.strerror or e}", file=sys.stderr)
+    error = _try_write_stdout(text + "\n")
+    if error is not None:  # the input was read fine, so this is not a read error
+        print(f"Error: could not write {what} to standard output: {error.strerror or error}", file=sys.stderr)
         _silence_stdout()
         sys.exit(1)
 
@@ -84,8 +92,9 @@ class _Progress:
     Lines go to stdout as ``#`` comments when the source goes to stdout, so
     redirecting stdout to a ``.py`` file stays valid Python, and to stderr
     when ``-o`` sends the source to a file, so the file holds source only.
-    Every line is flushed as its stage completes. ``--quiet`` disables the
-    writer entirely, restoring source-only stdout.
+    Every line is flushed as its stage completes, except that a module with
+    a docstring holds its lines until decompilation succeeds (see _load).
+    ``--quiet`` disables the writer entirely, restoring source-only stdout.
     """
 
     def __init__(self, enabled: bool, to_stderr: bool) -> None:
@@ -93,15 +102,48 @@ class _Progress:
         self.to_stderr = to_stderr
         self.current = 1   # the stage in progress, for the [failed] line
         self._reported = 0
+        self._held: Optional[List[str]] = None   # lines held behind a module docstring
+
+    @staticmethod
+    def _text(stage: int, marker: str) -> str:
+        return f"# [{stage}/{len(_PROGRESS_STAGES)}] {_PROGRESS_STAGES[stage - 1]}... [{marker}]"
+
+    @staticmethod
+    def _to_stderr(lines: List[str]) -> None:
+        for line in lines:
+            try:
+                print(line, file=sys.stderr, flush=True)
+            except OSError:
+                pass   # best effort: the caller's own error and exit status still follow
+
+    def hold(self) -> None:
+        """Hold stdout lines instead of streaming them, until _finalise or failed() releases them."""
+        self._held = []
+
+    def held_lines(self) -> List[str]:
+        """Take the held lines, ending the hold."""
+        lines = self._held or []
+        self._held = None
+        return lines
 
     def _line(self, stage: int, marker: str) -> None:
         if not self.enabled:
             return
-        text = f"# [{stage}/{len(_PROGRESS_STAGES)}] {_PROGRESS_STAGES[stage - 1]}... [{marker}]"
-        if self.to_stderr:
+        text = self._text(stage, marker)
+        if self._held is not None:
+            self._held.append(text)
+        elif self.to_stderr:
             print(text, file=sys.stderr, flush=True)
         else:
-            _write_stdout(text, "the progress report")
+            error = _try_write_stdout(text + "\n")
+            if error is not None:
+                # The progress report cannot reach stdout; mark the stage
+                # failed on stderr, then keep the established error and exit.
+                self._to_stderr([self._text(stage, "failed")])
+                print(f"Error: could not write the progress report to standard output: "
+                      f"{error.strerror or error}", file=sys.stderr)
+                _silence_stdout()
+                sys.exit(1)
 
     def done(self, stage: int) -> None:
         """Report *stage* complete; stages are reported once, in order."""
@@ -112,26 +154,49 @@ class _Progress:
         self._line(stage, "done")
 
     def failed(self) -> None:
-        """Report the stage in progress as failed, never as done."""
-        if self._reported < len(_PROGRESS_STAGES):
-            self._line(self.current, "failed")
+        """
+        Report the stage in progress as failed, never as done.
+
+        Held lines go out first, without the docstring they were held
+        behind, so a failure writes no source. If stdout cannot take the
+        lines, they go to stderr instead: reporting the failure must not
+        replace the caller's own error or exit status.
+        """
+        if not self.enabled or self._reported >= len(_PROGRESS_STAGES):
+            return
+        lines = self.held_lines() + [self._text(self.current, "failed")]
+        if self.to_stderr:
+            self._to_stderr(lines)
+        elif _try_write_stdout("\n".join(lines) + "\n") is not None:
+            self._to_stderr(lines)
+            _silence_stdout()
+
+    def failed_to_stderr(self, held: Optional[List[str]] = None) -> None:
+        """Report the stage in progress as failed on stderr, stdout being unusable."""
+        if self.enabled and self._reported < len(_PROGRESS_STAGES):
+            self._to_stderr((held or []) + [self._text(self.current, "failed")])
 
 
 
 def _load(args: argparse.Namespace, progress: _Progress) -> Tuple[Any, Optional[str]]:
-    """Stage 1: load the .pyc; print a module docstring ahead of stdout progress (#443)."""
+    """Stage 1: load the .pyc; note a module docstring stdout progress must not displace (#443)."""
     decompiler = get_decompiler(args.input, args.beautification_level, strict=args.strict)
     docstring = None
     if progress.enabled and not args.output:
-        # Progress comments must not displace a leading module docstring:
-        # print it first, as the decompiler renders it, and strip the same
-        # text from the reconstructed source in _finalise.
+        # Progress comments must not precede a leading module docstring,
+        # but printing the docstring now would put source on stdout before
+        # decompilation succeeds, breaking the strict-mode promise that a
+        # failure writes no source. Hold the progress lines instead:
+        # _finalise prints the docstring, as the decompiler renders it,
+        # ahead of them once the source is ready, and strips the same text
+        # from the reconstructed source. The trade is streaming for these
+        # modules; a failure releases the held lines with no docstring.
         peek = getattr(decompiler, "module_docstring_literal", None)
         docstring = peek() if peek is not None else None
         if not isinstance(docstring, str):
             docstring = None
         if docstring is not None:
-            _write_stdout(docstring + "\n")
+            progress.hold()
     progress.done(1)
     return decompiler, docstring
 
@@ -151,19 +216,37 @@ def _finalise(args: argparse.Namespace, progress: _Progress, output_text: str,
         print(f"Decompiled output saved to {args.output}", file=sys.stderr)
         return
     if docstring is not None and output_text.startswith(docstring):
-        # Already on stdout, ahead of the progress comments; a diagnostic
+        # Printed ahead of the held progress comments below; a diagnostic
         # header, when present, sits between the comments and the code.
         output_text = output_text[len(docstring):].lstrip("\n")
     output_text = header + output_text
-    if output_text and output_text.strip():
-        progress.done(5)
-        _write_stdout("\n" + output_text if progress.enabled else output_text)
-    elif docstring is not None:
-        progress.done(5)   # a module that is only its docstring
-    else:
+    if not output_text.strip() and docstring is None:
         progress.failed()
         print(f"Warning: Decompiler returned no source code for {args.input}", file=sys.stderr)
         sys.exit(1)
+    if not progress.enabled:
+        _write_stdout(output_text)
+        return
+    held = progress.held_lines()
+    if docstring is not None:
+        text = docstring + "\n\n" + "\n".join(held) + "\n"
+        if output_text.strip():
+            text += "\n" + output_text
+    else:
+        text = "\n" + output_text
+    if not text.endswith("\n"):
+        text += "\n"
+    # Stage 5 is done only once stdout has accepted the source, so its
+    # line follows the source; a write failure is marked [failed] on
+    # stderr, stdout being unusable, with the usual error and exit status.
+    error = _try_write_stdout(text)
+    if error is not None:
+        progress.failed_to_stderr(held)
+        print(f"Error: could not write the decompiled source to standard output: "
+              f"{error.strerror or error}", file=sys.stderr)
+        _silence_stdout()
+        sys.exit(1)
+    progress.done(5)
 
 
 def main() -> None:

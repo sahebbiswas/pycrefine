@@ -47,9 +47,12 @@ output there.
 As each major stage completes, the command writes one progress line, flushed
 immediately: loading bytecode, decoding instructions, reconstructing source,
 post-processing, and finalizing output. With the source on standard output the
-lines are `#` comments there, after any module docstring, so redirecting
-standard output to a `.py` file stays valid Python and keeps the module's
-`__doc__`:
+lines are `#` comments there, so redirecting standard output to a `.py` file
+stays valid Python and keeps the module's `__doc__`. The first four follow any
+module docstring; the last follows the source, once it has been written, so a
+failed write is never reported as done. For a module with a docstring the
+first four lines are held until decompilation succeeds and then written after
+the docstring, so that a failure writes no source at all:
 
 ```python
 """Recovered module documentation."""
@@ -58,10 +61,10 @@ standard output to a `.py` file stays valid Python and keeps the module's
 # [2/5] Decoding instructions... [done]
 # [3/5] Reconstructing source... [done]
 # [4/5] Post-processing... [done]
-# [5/5] Finalizing output... [done]
 
 def example():
     return 42
+# [5/5] Finalizing output... [done]
 ```
 
 With `-o OUTPUT` the progress lines go to standard error instead, and `OUTPUT`
@@ -99,7 +102,7 @@ Each diagnostic has a kind:
 | `1` | `-o OUTPUT` could not be written. | `Error: Failed to save decompiled output to OUTPUT: ...` |
 | `1` | The input file cannot be read (missing, a directory, no permission). | `Error: cannot read INPUT: reason` on standard error. |
 | `4` | pycrefine failed internally: a bug, not a problem with your file or arguments. | `Internal error: TYPE: message` on standard error; add `--debug` for the traceback. Please [report it](troubleshooting.md#reporting-a-problem). |
-| `3` | `--strict` was given and the decompiler hit a place it cannot reconstruct reliably. | `Error: strict mode: ...` on standard error, naming the problem and where it is. No source is written to standard output or `OUTPUT`; progress lines already streamed stay, ending in `[failed]` (none with `--quiet`). |
+| `3` | `--strict` was given and the decompiler hit a place it cannot reconstruct reliably. | `Error: strict mode: ...` on standard error, naming the problem and where it is. No source is written to standard output or `OUTPUT`; the progress lines end in `[failed]` (none with `--quiet`). |
 | `2` | The arguments are invalid (for example an unknown `--beautification-level`). | The usage and an error from argparse. |
 
 Decompiled source is only ever written to standard output or `OUTPUT`. Progress

@@ -157,6 +157,7 @@ class TestStageProgress(unittest.TestCase):
         self.assertEqual(lines[0], '"""Recovered module documentation."""')
         self.assertEqual(_progress_lines(out),
                          [f"# [{n}/5] {name}... [done]" for n, name in enumerate(STAGES, 1)])
+        self.assertLess(out.index("def example():"), out.index("[5/5]"))
         # Redirected stdout is valid Python and keeps the module __doc__.
         namespace = {}
         exec(compile(out, "recovered.py", "exec"), namespace)  # pylint: disable=exec-used
@@ -258,7 +259,8 @@ class TestStageProgress(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("Warning:", err)
         self.assertTrue(out.startswith('"""Doc."""'), out)
-        self.assertLess(out.index("[5/5]"), out.index("# pycrefine:"))
+        self.assertLess(out.index("# pycrefine:"), out.index("x = 1"))
+        self.assertLess(out.index("x = 1"), out.index("[5/5]"))
         namespace = {}
         exec(compile(out, "recovered.py", "exec"), namespace)  # pylint: disable=exec-used
         self.assertEqual(namespace["__doc__"], "Doc.")
@@ -283,6 +285,138 @@ class TestStageProgress(unittest.TestCase):
                                                 "# [2/5] Decoding instructions... [done]",
                                                 "# [3/5] Reconstructing source... [failed]"])
         self.assertIn("Error: strict mode:", err)
+
+    def _run_fake(self, argv, fake, out=None):
+        out = io.StringIO() if out is None else out
+        err = io.StringIO()
+        code = 0
+        with patch.object(cli, "get_decompiler", return_value=fake), \
+                patch("sys.argv", ["pycrefine", *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                main()
+            except SystemExit as exit_:
+                code = exit_.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def test_docstring_is_held_until_decompilation_succeeds(self):
+        # Progress must not precede the docstring, and the docstring must
+        # not reach stdout before decompilation succeeds, so the lines are
+        # held during decompile() and released after it.
+        seen = []
+        out = io.StringIO()
+
+        class FakeDecompiler:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return '"""Doc."""'
+
+            def decompile(self, progress=None):
+                seen.append(out.getvalue())
+                for stage in (2, 3, 4):
+                    progress(stage)
+                return '"""Doc."""\n\nx = 1\n'
+
+        code, text, err = self._run_fake(["mod.pyc"], FakeDecompiler(), out)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen, [""])
+        self.assertTrue(text.startswith('"""Doc."""'), text)
+        self.assertLess(text.index("x = 1"), text.index("[5/5]"))
+
+    def test_strict_failure_with_docstring_writes_no_source(self):
+        diagnostic = Diagnostic("unknown_control_flow", "a guess", sys.version_info[:2])
+
+        class FakeDecompiler:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return '"""Doc."""'
+
+            def decompile(self, progress=None):
+                progress(2)
+                raise DecompilationError(diagnostic)
+
+        code, out, err = self._run_fake(["--strict", "mod.pyc"], FakeDecompiler())
+        self.assertEqual(code, 3)
+        self.assertNotIn("Doc.", out)
+        self.assertEqual(_progress_lines(out), ["# [1/5] Loading bytecode... [done]",
+                                                "# [2/5] Decoding instructions... [done]",
+                                                "# [3/5] Reconstructing source... [failed]"])
+        self.assertIn("Error: strict mode:", err)
+
+    def test_internal_failure_with_docstring_writes_no_source(self):
+        class FakeDecompiler:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return '"""Doc."""'
+
+            def decompile(self, progress=None):
+                raise RuntimeError("boom")
+
+        code, out, err = self._run_fake(["mod.pyc"], FakeDecompiler())
+        self.assertEqual(code, 4)
+        self.assertNotIn("Doc.", out)
+        self.assertEqual(_progress_lines(out), ["# [1/5] Loading bytecode... [done]",
+                                                "# [2/5] Decoding instructions... [failed]"])
+        self.assertIn("Internal error:", err)
+
+    def test_failed_source_write_is_marked_failed_on_stderr(self):
+        class FailOnSource(io.StringIO):
+            def write(self, text):
+                if "x = 1" in text:
+                    raise BrokenPipeError(32, "Broken pipe")
+                return super().write(text)
+
+        for docstring in (None, '"""Doc."""'):
+            class FakeDecompiler:
+                diagnostics = ()
+
+                def module_docstring_literal(self):
+                    return docstring
+
+                def decompile(self, progress=None):
+                    for stage in (2, 3, 4):
+                        progress(stage)
+                    return ('"""Doc."""\n\n' if docstring else "") + "x = 1\n"
+
+            with self.subTest(docstring=docstring):
+                code, out, err = self._run_fake(["mod.pyc"], FakeDecompiler(), FailOnSource())
+                self.assertEqual(code, 1)
+                self.assertNotIn("[5/5]", out)
+                self.assertNotIn("Doc.", out)
+                self.assertIn("# [5/5] Finalizing output... [failed]", err)
+                self.assertIn("could not write the decompiled source to standard output", err)
+
+    def test_failed_marker_write_failure_keeps_the_strict_exit(self):
+        # Stdout accepts the [done] lines but not the [failed] line: the
+        # marker falls back to stderr and the strict error and exit 3 stand.
+        diagnostic = Diagnostic("unknown_control_flow", "a guess", sys.version_info[:2])
+
+        class FailOnFailed(io.StringIO):
+            def write(self, text):
+                if "[failed]" in text:
+                    raise BrokenPipeError(32, "Broken pipe")
+                return super().write(text)
+
+        class FakeDecompiler:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return None
+
+            def decompile(self, progress=None):
+                progress(2)
+                raise DecompilationError(diagnostic)
+
+        code, out, err = self._run_fake(["--strict", "mod.pyc"], FakeDecompiler(), FailOnFailed())
+        self.assertEqual(code, 3)
+        self.assertEqual(_progress_lines(out), ["# [1/5] Loading bytecode... [done]",
+                                                "# [2/5] Decoding instructions... [done]"])
+        self.assertIn("# [3/5] Reconstructing source... [failed]", err)
+        self.assertIn("Error: strict mode:", err)
+
 
 
 if __name__ == "__main__":

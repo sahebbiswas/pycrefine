@@ -21,13 +21,13 @@ $ pycrefine __pycache__/report.cpython-312.pyc
 # [2/5] Decoding instructions... [done]
 # [3/5] Reconstructing source... [done]
 # [4/5] Post-processing... [done]
-# [5/5] Finalizing output... [done]
 
 def summarize(rows, limit=10):
     totals = {}
     for name, amount in rows:
         totals[name] = (totals.get(name, 0) + amount)
     return sorted(totals.items(), key=(lambda kv: -kv[1]))[:limit]
+# [5/5] Finalizing output... [done]
 ```
 
 ## Supported Python versions

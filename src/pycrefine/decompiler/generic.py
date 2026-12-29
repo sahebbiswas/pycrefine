@@ -384,8 +384,9 @@ class DecompilerGeneric(DecompilerBase):
     def module_docstring_literal(self) -> Optional[str]:
         """
         The rendered module docstring, or None, read from the first instructions
-        before ``decompile()`` runs (#443). The CLI prints it ahead of its stdout
-        progress comments so they cannot displace the docstring, then drops the
+        before ``decompile()`` runs (#443). The CLI holds its stdout progress
+        comments behind it until decompilation succeeds, so they cannot
+        displace the docstring and a failure writes no source, then drops the
         same text from the reconstructed source. Only a module body qualifies:
         a constant string stored to ``__doc__`` as the first statement, the same
         shape ``decompile()`` recognises (including 3.15's ``LOAD_COMMON_CONSTANT``
