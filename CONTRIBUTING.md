@@ -153,8 +153,9 @@ done
   keyword, does not close it. A closing keyword in a commit message does close it on
   merge, but does not link the pull request, so use the description. Use `Part of #N` or
   `Refs #N` for an issue the pull request only advances.
-- **Gaps you find but don't fix** are tracked in an issue and linked from the pull
-  request. See [Reporting gaps](#reporting-gaps).
+- **Gaps you find along the way:** fix them in the same pull request when they share
+  its logic flow; batch related siblings you defer into one issue, not one issue per
+  shape. See [Reporting gaps](#reporting-gaps).
 
 **Stacked pull requests.** A series of dependent changes can be opened as a stack: each
 branch starts from the previous one, and each pull request targets the previous branch
@@ -167,8 +168,15 @@ it targets `main`.
 ## Reporting gaps
 
 During development you will notice bugs, edge cases, missing features and documentation
-gaps outside the change you are making. Record each one in the issue tracker instead of
-leaving it in a code comment or a pull request thread, and don't create duplicates:
+gaps outside the change you are making. Prefer fixing them in the same pull request:
+"unrelated" is narrow — a finding that shares the change's logic flow (the same
+reconstruction path, helper or classification machinery, even in a different construct
+or Python version) belongs in the pull request, with its own regression test, rather
+than becoming a deferred issue. Defer only what is genuinely separate, such as a
+finding in a completely different source location whose fix would be reviewed on its
+own. Record each deferred gap in the issue tracker instead of leaving it in a code
+comment or a pull request thread, batch related siblings into one issue instead of
+filing one issue per shape, and don't create duplicates:
 
 1. **Search existing issues first.** Search open *and* closed issues for the construct
    (`match`, `with`, `finally`, …), the opcode, the Python version and the error message,
@@ -178,21 +186,29 @@ leaving it in a code comment or a pull request thread, and don't create duplicat
    minimal reproduction (the source, the Python version that compiled it, and the
    `pycrefine` command), the actual and expected output, the pycrefine version or commit,
    and the pull request or issue where you found it.
-3. **If an issue is related but the gap is substantially different**, for example another
-   construct, another Python version, or a fix that would be reviewed separately, create
+3. **If several findings are siblings** — related shapes assumed to originate from the
+   same logic flow, such as variants of one construct, the same gap on several Python
+   versions, or shapes a review of one fix uncovers in its neighbourhood — batch them
+   into **one** issue with a section per shape (reproduction, versions, actual vs
+   expected output), not one issue per shape. The same applies when adding to an
+   existing issue: sibling shapes go in as sections of that issue. Split a sibling out
+   only when its fix turns out to live in a completely different source location.
+4. **If an issue is related but the gap is substantially different**, for example a fix
+   in a completely different source location that would be reviewed separately, create
    a new issue and add it as a
    [sub-issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
    of the related one, or link it with "Follow-up from #N" when a sub-issue doesn't fit.
    If a closed issue matches but the problem is back, open a new issue that links to the
    closed one rather than commenting on it.
-4. **If nothing matches, create a new issue.** Give it:
+5. **If nothing matches, create a new issue.** Give it:
    - a title that names the construct and, when it is version-specific, the versions
      (`3.12/3.14: try/except/else merges the else body into the try`);
    - **Problem**: what is wrong or missing, and where you found it;
-   - a minimal reproduction with actual and expected output, for a bug;
+   - a minimal reproduction with actual and expected output, for a bug (one per shape
+     when siblings are batched);
    - **Scope** or **Options**, when there is more than one reasonable fix;
    - **Acceptance criteria** that a pull request can be checked against.
-5. **Link it from the pull request** with `Refs #N` (not `Closes #N`, which would close
+6. **Link it from the pull request** with `Refs #N` (not `Closes #N`, which would close
    it on merge), so reviewers can see what was deferred.
 
 ## Versioning
