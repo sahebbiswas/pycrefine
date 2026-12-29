@@ -24,11 +24,11 @@ def _version() -> str:
     return str(importlib.import_module(__package__ or "pycrefine").__version__)
 
 
-def _silence_stdout() -> None:
-    """Point stdout at the null device, so the flush at interpreter exit cannot fail again."""
+def _silence_stream(stream: Any) -> None:
+    """Point *stream* at the null device, so the flush at interpreter exit cannot fail again."""
     try:
-        target = sys.stdout.fileno()
-    except (OSError, ValueError, AttributeError):  # stdout is not a real file, so there is nothing to flush
+        target = stream.fileno()
+    except (OSError, ValueError, AttributeError):  # not a real file, so there is nothing to flush
         return
     try:
         null = os.open(os.devnull, os.O_WRONLY)
@@ -49,6 +49,8 @@ def _try_write_stdout(text: str) -> Optional[OSError]:
         sys.stdout.flush()
     except OSError as e:
         return e
+    except ValueError as e:   # a closed stream object, or text stdout cannot encode
+        return OSError(str(e))
     return None
 
 
@@ -56,17 +58,26 @@ def _write_stdout(text: str, what: str = "the decompiled source") -> None:
     """Print *text*; a failure to write (a closed pipe, say) exits with status 1 and its own message."""
     error = _try_write_stdout(text + "\n")
     if error is not None:  # the input was read fine, so this is not a read error
-        print(f"Error: could not write {what} to standard output: {error.strerror or error}", file=sys.stderr)
-        _silence_stdout()
+        _write_stderr(f"Error: could not write {what} to standard output: {error.strerror or error}")
+        _silence_stream(sys.stdout)
         sys.exit(1)
 
 
-def _best_effort_stderr(line: str) -> None:
-    """Print an informational line to stderr; a closed or unavailable stderr must not abort the run."""
+def _write_stderr(text: str) -> None:
+    """
+    Print *text* to stderr, best effort.
+
+    A closed or unavailable stderr must not abort the run or replace its
+    exit status: a closed stream object raises ValueError, and a broken
+    pipe leaves buffered text pending, whose flush at interpreter
+    shutdown would exit with status 120, so the descriptor is silenced.
+    """
     try:
-        print(line, file=sys.stderr, flush=True)
+        print(text, file=sys.stderr, flush=True)
     except OSError:
-        pass   # best effort: the caller's own result and exit status still follow
+        _silence_stream(sys.stderr)
+    except ValueError:
+        pass
 
 
 class _VersionAction(argparse.Action):
@@ -80,6 +91,25 @@ class _VersionAction(argparse.Action):
                  option_string: Optional[str] = None) -> None:
         _write_stdout(f"pycrefine {_version()}", "the version")
         parser.exit()
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Argument messages through the same stream handling as the rest of the CLI."""
+
+    def _print_message(self, message: Optional[str], file: Optional[Any] = None) -> None:
+        if not message:
+            return
+        if file is sys.stderr:
+            _write_stderr(message.rstrip("\n"))   # losing it must not replace exit 2
+        elif file is None or file is sys.stdout:
+            error = _try_write_stdout(message)
+            if error is not None:
+                _write_stderr(f"Error: could not write the help text to standard output: "
+                              f"{error.strerror or error}")
+                _silence_stream(sys.stdout)
+                sys.exit(1)
+        else:
+            file.write(message)
 
 # The CLI progress stages (#443), in pipeline order. Stages 2-4 are reported by
 # the decompiler at its real boundaries (see DecompilerGeneric.decompile);
@@ -119,7 +149,7 @@ class _Progress:
     @staticmethod
     def _to_stderr(lines: List[str]) -> None:
         for line in lines:
-            _best_effort_stderr(line)
+            _write_stderr(line)
 
     def hold(self) -> None:
         """Hold stdout lines instead of streaming them, until _finalise or failed() releases them."""
@@ -138,16 +168,16 @@ class _Progress:
         if self._held is not None:
             self._held.append(text)
         elif self.to_stderr:
-            _best_effort_stderr(text)
+            _write_stderr(text)
         else:
             error = _try_write_stdout(text + "\n")
             if error is not None:
                 # The progress report cannot reach stdout; mark the stage
                 # failed on stderr, then keep the established error and exit.
                 self._to_stderr([self._text(stage, "failed")])
-                print(f"Error: could not write the progress report to standard output: "
-                      f"{error.strerror or error}", file=sys.stderr)
-                _silence_stdout()
+                _write_stderr(f"Error: could not write the progress report to standard output: "
+                              f"{error.strerror or error}")
+                _silence_stream(sys.stdout)
                 sys.exit(1)
 
     def done(self, stage: int) -> None:
@@ -174,7 +204,7 @@ class _Progress:
             self._to_stderr(lines)
         elif _try_write_stdout("\n".join(lines) + "\n") is not None:
             self._to_stderr(lines)
-            _silence_stdout()
+            _silence_stream(sys.stdout)
 
     def failed_to_stderr(self, held: Optional[List[str]] = None) -> None:
         """Report the stage in progress as failed on stderr, stdout being unusable."""
@@ -215,10 +245,10 @@ def _finalise(args: argparse.Namespace, progress: _Progress, output_text: str,
                 f.write(header + output_text)
         except OSError as e:
             progress.failed()
-            print(f"Error: Failed to save decompiled output to {args.output}: {e}", file=sys.stderr)
+            _write_stderr(f"Error: Failed to save decompiled output to {args.output}: {e}")
             sys.exit(1)
         progress.done(5)
-        _best_effort_stderr(f"Decompiled output saved to {args.output}")
+        _write_stderr(f"Decompiled output saved to {args.output}")
         return
     if docstring is not None and output_text.startswith(docstring):
         # Printed ahead of the held progress comments below; a diagnostic
@@ -227,7 +257,7 @@ def _finalise(args: argparse.Namespace, progress: _Progress, output_text: str,
     output_text = header + output_text
     if not output_text.strip() and docstring is None:
         progress.failed()
-        print(f"Warning: Decompiler returned no source code for {args.input}", file=sys.stderr)
+        _write_stderr(f"Warning: Decompiler returned no source code for {args.input}")
         sys.exit(1)
     if not progress.enabled:
         _write_stdout(output_text)
@@ -247,15 +277,15 @@ def _finalise(args: argparse.Namespace, progress: _Progress, output_text: str,
     error = _try_write_stdout(text)
     if error is not None:
         progress.failed_to_stderr(held)
-        print(f"Error: could not write the decompiled source to standard output: "
-              f"{error.strerror or error}", file=sys.stderr)
-        _silence_stdout()
+        _write_stderr(f"Error: could not write the decompiled source to standard output: "
+                      f"{error.strerror or error}")
+        _silence_stream(sys.stdout)
         sys.exit(1)
     progress.done(5)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="pycrefine",
         description="A Python .pyc decompiler that reconstructs readable source code from compiled bytecode."
     )
@@ -297,28 +327,32 @@ def main() -> None:
         header = ""
         if diagnostics and output_text and output_text.strip():
             for d in diagnostics:
-                _best_effort_stderr(f"Warning: {d}")
+                _write_stderr(f"Warning: {d}")
             header = comment_block(diagnostics)
         _finalise(args, progress, output_text, header, docstring)
 
     except DecompilationError as e:
         progress.failed()
-        print(f"Error: strict mode: {e}", file=sys.stderr)
+        _write_stderr(f"Error: strict mode: {e}")
         sys.exit(EXIT_STRICT_FAILURE)
     except ValueError as e:
         progress.failed()
-        print(f"Error: {e}", file=sys.stderr)
+        _write_stderr(f"Error: {e}")
         sys.exit(1)
     except OSError as e:
         progress.failed()
-        print(f"Error: cannot read {e.filename or args.input}: {e.strerror or e}", file=sys.stderr)
+        _write_stderr(f"Error: cannot read {e.filename or args.input}: {e.strerror or e}")
         sys.exit(1)
     except Exception as e:  # broad: last-resort guard so a decompiler bug never ends in a bare traceback  # pylint: disable=broad-exception-caught
         progress.failed()
         if args.debug:
-            traceback.print_exc()
+            try:
+                traceback.print_exc()
+                sys.stderr.flush()
+            except (OSError, ValueError):   # losing the traceback must not replace exit 4
+                _silence_stream(sys.stderr)
         else:
-            print(f"Internal error: {type(e).__name__}: {e}\n"
-                  f"(Run again with --debug for the traceback, and include it when you report this: {ISSUES_URL})",
-                  file=sys.stderr)
+            _write_stderr(f"Internal error: {type(e).__name__}: {e}\n"
+                          f"(Run again with --debug for the traceback, and include it when you "
+                          f"report this: {ISSUES_URL})")
         sys.exit(EXIT_INTERNAL_ERROR)

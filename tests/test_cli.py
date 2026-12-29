@@ -4,6 +4,7 @@ import errno
 import io
 import os
 import py_compile
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -496,6 +497,119 @@ class TestStageProgress(unittest.TestCase):
         self.assertIn("x = 1", saved)
         self.assertIn("# pycrefine:", saved)
 
+    def test_closed_stderr_stream_does_not_abort_output_file(self):
+        # A closed stderr stream object raises ValueError, not OSError:
+        # informational stderr must not abort -o before the file is saved.
+        class ClosedStream(io.StringIO):
+            def write(self, text):
+                raise ValueError("I/O operation on closed file.")
+
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            target = os.path.join(folder, "recovered.py")
+            out = io.StringIO()
+            with patch("sys.argv", ["pycrefine", pyc, "-o", target]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(ClosedStream()):
+                main()   # exits 0: no SystemExit, no ValueError
+            with open(target, encoding="utf-8") as handle:
+                saved = handle.read()
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("x = 1", saved)
+
+    @unittest.skipUnless(os.name == "posix", "closed-reader pipes are a POSIX shape")
+    def test_broken_stderr_pipe_keeps_the_exit_status(self):
+        # Catching the failed stderr flush is not enough: buffered text
+        # left pending is retried at interpreter shutdown, which exits
+        # with status 120 even though the run itself succeeded (or
+        # failed with its own status). The descriptor must be silenced.
+        launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "pycrefine.py")
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            target = os.path.join(folder, "recovered.py")
+            shapes = [(["-o", target], pyc, 0), (["--quiet", "-o", target], pyc, 0),
+                      (["-o", target], os.path.join(folder, "nope.pyc"), 1)]
+            for extra, source, expected in shapes:
+                with self.subTest(extra=extra, source=os.path.basename(source)):
+                    if os.path.exists(target):
+                        os.remove(target)
+                    read_end, write_end = os.pipe()
+                    os.close(read_end)
+                    try:
+                        done = subprocess.run([sys.executable, launcher, source, *extra],
+                                              stdout=subprocess.PIPE, stderr=write_end,
+                                              text=True, check=False)
+                    finally:
+                        os.close(write_end)
+                    self.assertEqual(done.returncode, expected, done.stdout)
+                    if expected == 0:
+                        with open(target, encoding="utf-8") as handle:
+                            self.assertIn("x = 1", handle.read())
+
+    def test_closed_stdout_stream_is_a_write_error_not_a_crash(self):
+        # Sibling shape on stdout: a closed stream raises ValueError,
+        # which must take the same one-line write-error exit as OSError.
+        class ClosedStream(io.StringIO):
+            def write(self, text):
+                raise ValueError("I/O operation on closed file.")
+
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            for argv in ([pyc], ["--quiet", pyc], ["--version"], ["--help"]):
+                with self.subTest(argv=argv):
+                    err = io.StringIO()
+                    with patch("sys.argv", ["pycrefine", *argv]), \
+                            contextlib.redirect_stdout(ClosedStream()), \
+                            contextlib.redirect_stderr(err), \
+                            self.assertRaises(SystemExit) as raised:
+                        main()
+                    self.assertEqual(raised.exception.code, 1)
+                    self.assertIn("could not write", err.getvalue())
+
+    def test_broken_stderr_keeps_strict_and_internal_exit_statuses(self):
+        # The error report itself goes to stderr: losing it to a closed
+        # stream must not replace exit 3 (strict) or 4 (internal, even
+        # with --debug's traceback) with a crash.
+        class ClosedStream(io.StringIO):
+            def write(self, text):
+                raise ValueError("I/O operation on closed file.")
+
+        diagnostic = Diagnostic("unknown_control_flow", "a guess", sys.version_info[:2])
+
+        class StrictFake:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return None
+
+            def decompile(self, progress=None):
+                raise DecompilationError(diagnostic)
+
+        class BrokenFake:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return None
+
+            def decompile(self, progress=None):
+                raise RuntimeError("boom")
+
+        for argv, fake, expected in ((["--strict", "mod.pyc"], StrictFake(), 3),
+                                     (["--debug", "mod.pyc"], BrokenFake(), 4),
+                                     (["--nope"], None, 2)):
+            with self.subTest(argv=argv):
+                out = io.StringIO()
+                patches = [patch("sys.argv", ["pycrefine", *argv]),
+                           contextlib.redirect_stdout(out),
+                           contextlib.redirect_stderr(ClosedStream())]
+                if fake is not None:
+                    patches.append(patch.object(cli, "get_decompiler", return_value=fake))
+                with contextlib.ExitStack() as stack:
+                    for item in patches:
+                        stack.enter_context(item)
+                    with self.assertRaises(SystemExit) as raised:
+                        main()
+                self.assertEqual(raised.exception.code, expected)
 
 
 if __name__ == "__main__":
