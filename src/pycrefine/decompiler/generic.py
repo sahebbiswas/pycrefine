@@ -2085,12 +2085,122 @@ class DecompilerGeneric(DecompilerBase):
             self.prescan.ternary_suppress.add(x.offset)
         return
 
+    def _tail_copy_expr_ok(self, expr: list) -> bool:
+        """One value of its own: never dipping into the outer stack, finishing one deep.
+
+        A statement arm that built part of the tail itself (`return f"a {n} b"`
+        in an if/else) finishes deeper and is left as statements.
+        """
+        if not expr or any(self._is_compound_cjump(x.opname) for x in expr):
+            return False  # an and/or arm is the boolop machinery's, not this fold's
+        if any(x.opname in ("FORMAT_VALUE", "FORMAT_SIMPLE", "FORMAT_WITH_SPEC",
+                            "CONVERT_VALUE") for x in expr):
+            # A formatted fragment (`f"{a!r}"` as the whole arm) is an
+            # _FStringField, not a plain value; the ternary renders it as
+            # text and the replayed BUILD_STRING loses the field braces.
+            return False
+        if not self._branch_is_expression(expr, expr[-1].offset):
+            return False
+        depth = 0
+        for x in expr:
+            try:
+                depth += self._stack_effect(x)
+            except (ValueError, TypeError):
+                return False
+            if depth < 0:
+                return False
+        return depth == 1
+
+    @staticmethod
+    def _tail_copy_tail_ok(tail: list) -> bool:
+        """Whether *tail* is a copied consumer tail that replays safely on a ternary."""
+        # A store or jump in the tail is statements, not a copied tail. A
+        # method tail loads a NULL+method pair off the arm value, and a
+        # subscript tail (BINARY_OP 26 on 3.14+) binds tighter than the
+        # ternary; replaying either on the ternary misbinds. A
+        # LIST_TO_TUPLE tail replays as a shadowable `tuple(...)` lookup
+        # once its operand is a ternary instead of a list display.
+        blocked = ("LOAD_ATTR", "LOAD_METHOD", "GET_ATTR", "BINARY_SUBSCR",
+                   "BINARY_SLICE", "LIST_TO_TUPLE")
+        if any(x.opname not in _TERNARY_PURE and x.opname != "POP_TOP" for x in tail):
+            return False
+        if any(x.opname in blocked or (x.opname == "BINARY_OP" and x.arg == 26)
+               or (x.opname == "CALL_INTRINSIC_1"
+                   and "LIST_TO_TUPLE" in str(x.argrepr)) for x in tail):
+            return False
+        return any(x.opname in _STACKSINK_OPS for x in tail[:-1])
+
+    def _tail_copy_else_sig(self, ins, t_idx: int, then_sig: list, offset_to_idx: Dict[int, int]):
+        """The else arm's significant instructions, or None when this is not a copied tail.
+
+        A compound test (`x if c or d else y`, #432) reaches the same arms
+        from an earlier jump; folding only this jump would drop that clause,
+        so the whole shape stays with the statement reconstruction.
+        """
+        then_start = then_sig[0].offset
+        else_start = self.instructions[t_idx].offset
+        idx = offset_to_idx[ins.offset]
+        for prev in self.instructions[:idx]:
+            if self._is_compound_cjump(prev.opname) and \
+                    self._get_jump_target(prev) in (then_start, else_start):
+                return None
+        # The else arm ends at its first arm-end; anything past it is not ours.
+        else_sig = []
+        for x in self.instructions[t_idx:t_idx + _MAX_TERNARY_SEARCH_WINDOW]:
+            if x.opname in _TERNARY_SKIP:
+                continue
+            else_sig.append(x)
+            if x.opname in _TERNARY_ARM_ENDS:
+                return else_sig
+        return None
+
+    def _ternary_tail_copy(self, ins: BytecodeInstruction, t_idx: int, then_raw: list, then_sig: list,
+                           offset_to_idx: Dict[int, int]) -> None:
+        """A ternary whose arms each carry a copy of the tail that consumes it (#427).
+
+        3.10 and 3.12+ copy a short tail into both arms instead of joining:
+        ``return f"{a} {x if c else y} {b}"`` compiles the conditional test
+        with the earlier fields already on the stack, then each arm loads its
+        value and repeats ``FORMAT_VALUE … BUILD_STRING … RETURN_VALUE``.
+        The arms are an expression plus an identical tail, so record the
+        ternary, suppress the whole then-arm and the else expression, and
+        let the else tail replay once with the ternary on the stack.
+        """
+        if not then_sig or then_sig[-1].opname not in _TERNARY_ARM_ENDS:
+            return
+        else_sig = self._tail_copy_else_sig(ins, t_idx, then_sig, offset_to_idx)
+        if else_sig is None:
+            return
+
+        # Longest identical tail first: the compiler copies from where the
+        # conditional value is consumed, so the maximal common suffix is
+        # the copied tail and what precedes it is each arm's expression.
+        for tail_len in range(min(len(then_sig), len(else_sig)) - 1, 1, -1):
+            then_expr, tail = then_sig[:-tail_len], then_sig[-tail_len:]
+            else_expr, else_tail = else_sig[:-tail_len], else_sig[-tail_len:]
+            if _copy_signature(tail) != _copy_signature(else_tail):
+                continue
+            if not self._tail_copy_tail_ok(tail):
+                continue
+            if not self._tail_copy_expr_ok(then_expr) or not self._tail_copy_expr_ok(else_expr):
+                continue
+            if self._has_inplace(then_expr + else_expr):
+                continue
+            is_true = "IF_TRUE" in ins.opname
+            self.prescan.ternary_jumps[ins.offset] = "", then_expr, else_expr, is_true, None
+            for x in then_raw:
+                self.prescan.ternary_suppress.add(x.offset)
+            for x in else_expr:
+                self.prescan.ternary_suppress.add(x.offset)
+            return
+
     def _ternary_without_jump(self, ins: BytecodeInstruction, t_idx: int, then_raw: list, then_sig: list,
                               offset_to_idx: Dict[int, int]) -> None:
         """A ternary with no jump in the then-branch: both arms store to the same name; record it when they are expressions."""
         # ── Pattern A: no JUMP_FORWARD ────────────────────────────────
         store_idxs = [i for i, x in enumerate(then_sig) if x.opname in _TERNARY_STORES]
         if len(store_idxs) != 1:
+            self._ternary_tail_copy(ins, t_idx, then_raw, then_sig, offset_to_idx)
             return
         store_pos = store_idxs[0]
         then_store = then_sig[store_pos]

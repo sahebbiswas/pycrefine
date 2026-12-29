@@ -28,13 +28,7 @@
         "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_out_of_an_inner_loop_inside_an_except_clause",
         "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_when_the_inner_loop_ends_the_outer_body"
       ]
-    },
-    {
-      "issue": 427,
-      "reason": "the compiler copies the code after a conditional expression in an f-string field into each branch, and the decompiler rebuilds the branches around the whole f-string instead of folding the conditional back into the field",
-      "tests": [
-        "tests/test_value_expressions.py::TestValueExpressions::test_conditional_in_an_fstring_field"
-      ]
+
     }
   ]
 }

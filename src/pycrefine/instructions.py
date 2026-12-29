@@ -136,11 +136,45 @@ _COPY_EXPANSIONS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def _signature_value(value: Any) -> Any:
+    """An operand spelled so equal-but-distinct constants stay distinct.
+
+    ``1 == True`` and ``0.0 == -0.0``, so comparing raw constant values
+    merges tails that return different constants (#441 review); the type
+    and spelling keep them apart, recursively inside container constants.
+    Floats and complex values go through ``_const_repr`` because ``repr``
+    hides the sign of a NaN (or a NaN component), which would merge
+    opposite-sign NaN constants. Mappings keep their insertion order:
+    equality ignores it, but the rendered constant does not, so
+    order-differing frozendict tails must stay distinct.
+    """
+    signature: Any = value
+    if type(value).__name__ in ("frozendict", "FrozenDict") or isinstance(value, dict):
+        signature = (type(value).__name__,
+                     tuple((_signature_value(k), _signature_value(v))
+                           for k, v in value.items()))
+    elif isinstance(value, (list, tuple)):
+        signature = (type(value).__name__,
+                     tuple(_signature_value(v) for v in value))
+    elif isinstance(value, slice):
+        signature = ("slice", _signature_value(value.start),
+                     _signature_value(value.stop), _signature_value(value.step))
+    elif isinstance(value, (frozenset, set)):
+        signature = (type(value).__name__,
+                     tuple(sorted((_signature_value(v) for v in value), key=repr)))
+    elif isinstance(value, (float, complex)):
+        signature = (type(value).__name__, _const_repr(value))
+    elif isinstance(value, (bool, int, str, bytes, type(None))):
+        signature = (type(value).__name__, repr(value))
+    return signature
+
+
 def _copy_signature(instrs: List[BytecodeInstruction]) -> List[Tuple[str, Any]]:
     """
     Reduce *instrs* to ``(opname, operand)`` pairs that are equal for two compilations
     of the same source: optimizer variants are spelled as their plain forms, no-ops are
     dropped, and jump operands (absolute offsets that differ between copies) are blanked.
+    Operands go through ``_signature_value`` so distinct constants never merge.
     """
     signature: List[Tuple[str, Any]] = []
     for ins in instrs:
@@ -150,13 +184,14 @@ def _copy_signature(instrs: List[BytecodeInstruction]) -> List[Tuple[str, Any]]:
         expansion = _COPY_EXPANSIONS.get(op)
         if expansion is not None:
             names = ins.argval if isinstance(ins.argval, (tuple, list)) else (ins.argval,)
-            signature.extend(zip(expansion, names))
+            signature.extend((name, _signature_value(v))
+                             for name, v in zip(expansion, names))
         elif op == "LOAD_SMALL_INT":
-            signature.append(("LOAD_CONST", ins.arg))
+            signature.append(("LOAD_CONST", _signature_value(ins.arg)))
         elif "JUMP" in op or op in ("FOR_ITER", "SEND"):
             signature.append((op, None))
         else:
-            signature.append((op, ins.argval))
+            signature.append((op, _signature_value(ins.argval)))
     return signature
 
 
