@@ -61,6 +61,14 @@ def _write_stdout(text: str, what: str = "the decompiled source") -> None:
         sys.exit(1)
 
 
+def _best_effort_stderr(line: str) -> None:
+    """Print an informational line to stderr; a closed or unavailable stderr must not abort the run."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except OSError:
+        pass   # best effort: the caller's own result and exit status still follow
+
+
 class _VersionAction(argparse.Action):
     """``--version``, written through ``_write_stdout`` so a closed pipe gives the same one-line error."""
 
@@ -111,10 +119,7 @@ class _Progress:
     @staticmethod
     def _to_stderr(lines: List[str]) -> None:
         for line in lines:
-            try:
-                print(line, file=sys.stderr, flush=True)
-            except OSError:
-                pass   # best effort: the caller's own error and exit status still follow
+            _best_effort_stderr(line)
 
     def hold(self) -> None:
         """Hold stdout lines instead of streaming them, until _finalise or failed() releases them."""
@@ -133,7 +138,7 @@ class _Progress:
         if self._held is not None:
             self._held.append(text)
         elif self.to_stderr:
-            print(text, file=sys.stderr, flush=True)
+            _best_effort_stderr(text)
         else:
             error = _try_write_stdout(text + "\n")
             if error is not None:
@@ -213,7 +218,7 @@ def _finalise(args: argparse.Namespace, progress: _Progress, output_text: str,
             print(f"Error: Failed to save decompiled output to {args.output}: {e}", file=sys.stderr)
             sys.exit(1)
         progress.done(5)
-        print(f"Decompiled output saved to {args.output}", file=sys.stderr)
+        _best_effort_stderr(f"Decompiled output saved to {args.output}")
         return
     if docstring is not None and output_text.startswith(docstring):
         # Printed ahead of the held progress comments below; a diagnostic
@@ -292,7 +297,7 @@ def main() -> None:
         header = ""
         if diagnostics and output_text and output_text.strip():
             for d in diagnostics:
-                print(f"Warning: {d}", file=sys.stderr)
+                _best_effort_stderr(f"Warning: {d}")
             header = comment_block(diagnostics)
         _finalise(args, progress, output_text, header, docstring)
 

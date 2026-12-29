@@ -68,7 +68,8 @@ def example():
 ```
 
 With `-o OUTPUT` the progress lines go to standard error instead, and `OUTPUT`
-holds the source only. A stage that fails is reported as `[failed]`, never
+holds the source only; those lines are best-effort, so a closed standard error
+does not stop the output being saved. A stage that fails is reported as `[failed]`, never
 `[done]`, and the usual error and exit status follow. `--quiet` suppresses the
 progress lines entirely, restoring source-only standard output for scripts;
 it does not suppress errors or warnings.

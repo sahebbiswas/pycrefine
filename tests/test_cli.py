@@ -286,9 +286,9 @@ class TestStageProgress(unittest.TestCase):
                                                 "# [3/5] Reconstructing source... [failed]"])
         self.assertIn("Error: strict mode:", err)
 
-    def _run_fake(self, argv, fake, out=None):
+    def _run_fake(self, argv, fake, out=None, err=None):
         out = io.StringIO() if out is None else out
-        err = io.StringIO()
+        err = io.StringIO() if err is None else err
         code = 0
         with patch.object(cli, "get_decompiler", return_value=fake), \
                 patch("sys.argv", ["pycrefine", *argv]), \
@@ -416,6 +416,85 @@ class TestStageProgress(unittest.TestCase):
                                                 "# [2/5] Decoding instructions... [done]"])
         self.assertIn("# [3/5] Reconstructing source... [failed]", err)
         self.assertIn("Error: strict mode:", err)
+
+    def test_closed_stderr_does_not_abort_output_file(self):
+        # With -o the progress lines go to stderr; a closed stderr must
+        # not abort the run before the valid output is saved.
+        class ClosedStderr(io.StringIO):
+            def write(self, text):
+                raise OSError(errno.EBADF, "Bad file descriptor")
+
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            target = os.path.join(folder, "recovered.py")
+            out = io.StringIO()
+            with patch("sys.argv", ["pycrefine", pyc, "-o", target]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(ClosedStderr()):
+                main()   # exits 0: no SystemExit, no OSError
+            with open(target, encoding="utf-8") as handle:
+                saved = handle.read()
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("x = 1", saved)
+        self.assertNotIn("[done]", saved)
+
+    def test_stderr_failing_only_at_stage_five_keeps_the_saved_output(self):
+        # Sibling shape: stderr accepts stages 1-4, then fails on the
+        # stage-5 line and the saved message after the file is written.
+        class FailLate(io.StringIO):
+            def write(self, text):
+                if "[5/5]" in text or "saved to" in text:
+                    raise OSError(errno.EBADF, "Bad file descriptor")
+                return super().write(text)
+
+        class FakeDecompiler:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return None
+
+            def decompile(self, progress=None):
+                for stage in (2, 3, 4):
+                    progress(stage)
+                return "x = 1\n"
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "recovered.py")
+            code, out, err = self._run_fake(["mod.pyc", "-o", target], FakeDecompiler(), err=FailLate())
+            with open(target, encoding="utf-8") as handle:
+                saved = handle.read()
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "")
+        self.assertIn("x = 1", saved)
+        self.assertEqual(len(_progress_lines(err)), 4)
+
+    def test_closed_stderr_does_not_abort_diagnostic_warnings(self):
+        # The diagnostic warnings are informational stderr too: losing
+        # them to a closed stderr must not lose the saved output.
+        diagnostic = Diagnostic("unknown_control_flow", "a guess", sys.version_info[:2])
+
+        class ClosedStderr(io.StringIO):
+            def write(self, text):
+                raise OSError(errno.EBADF, "Bad file descriptor")
+
+        class FakeDecompiler:
+            diagnostics = (diagnostic,)
+
+            def module_docstring_literal(self):
+                return None
+
+            def decompile(self, progress=None):
+                for stage in (2, 3, 4):
+                    progress(stage)
+                return "x = 1\n"
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "recovered.py")
+            code, _, _ = self._run_fake(["mod.pyc", "-o", target], FakeDecompiler(), err=ClosedStderr())
+            with open(target, encoding="utf-8") as handle:
+                saved = handle.read()
+        self.assertEqual(code, 0)
+        self.assertIn("x = 1", saved)
+        self.assertIn("# pycrefine:", saved)
 
 
 
