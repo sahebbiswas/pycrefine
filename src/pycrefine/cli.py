@@ -34,6 +34,8 @@ def _silence_stream(stream: Any) -> None:
         null = os.open(os.devnull, os.O_WRONLY)
     except OSError:  # no null device to use (descriptors exhausted, say): the exit status still tells the story
         return
+    if null == target:   # the descriptor was closed, and the null device now occupies it: leave it open
+        return
     try:
         os.dup2(null, target)
     except OSError:
@@ -44,6 +46,8 @@ def _silence_stream(stream: Any) -> None:
 
 def _try_write_stdout(text: str) -> Optional[OSError]:
     """Write *text* to stdout exactly and flush; return the write error, if any, instead of exiting."""
+    if sys.stdout is None:   # closed at startup: there is no stdout to write to
+        return OSError("standard output is not available")
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -71,7 +75,11 @@ def _write_stderr(text: str) -> None:
     exit status: a closed stream object raises ValueError, and a broken
     pipe leaves buffered text pending, whose flush at interpreter
     shutdown would exit with status 120, so the descriptor is silenced.
+    An absent stderr (closed at startup) is dropped outright:
+    ``print(file=None)`` would write to stdout instead.
     """
+    if sys.stderr is None:
+        return
     try:
         print(text, file=sys.stderr, flush=True)
     except OSError:
@@ -345,9 +353,9 @@ def main() -> None:
         sys.exit(1)
     except Exception as e:  # broad: last-resort guard so a decompiler bug never ends in a bare traceback  # pylint: disable=broad-exception-caught
         progress.failed()
-        if args.debug:
+        if args.debug and sys.stderr is not None:   # absent stderr: the traceback has nowhere to go
             try:
-                traceback.print_exc()
+                traceback.print_exc(file=sys.stderr)
                 sys.stderr.flush()
             except (OSError, ValueError):   # losing the traceback must not replace exit 4
                 _silence_stream(sys.stderr)

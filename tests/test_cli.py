@@ -148,6 +148,17 @@ class TestStageProgress(unittest.TestCase):
         py_compile.compile(path, cfile=pyc, doraise=True)
         return pyc
 
+    @staticmethod
+    def _cli_command():
+        # Release tests (PYCREFINE_REQUIRE_INSTALLED=1) must exercise the
+        # installed package, not the checkout's launcher, which prepends
+        # the checkout's src directory.
+        if os.environ.get("PYCREFINE_REQUIRE_INSTALLED"):
+            return [sys.executable, "-m", "pycrefine"]
+        launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "pycrefine.py")
+        return [sys.executable, launcher]
+
     def test_default_stdout_stages_in_order_after_docstring(self):
         with tempfile.TemporaryDirectory() as folder:
             pyc = self._pyc(folder, '"""Recovered module documentation."""\n\n\ndef example():\n    return 42\n')
@@ -522,8 +533,6 @@ class TestStageProgress(unittest.TestCase):
         # left pending is retried at interpreter shutdown, which exits
         # with status 120 even though the run itself succeeded (or
         # failed with its own status). The descriptor must be silenced.
-        launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "pycrefine.py")
         with tempfile.TemporaryDirectory() as folder:
             pyc = self._pyc(folder, "x = 1\n")
             target = os.path.join(folder, "recovered.py")
@@ -536,9 +545,9 @@ class TestStageProgress(unittest.TestCase):
                     read_end, write_end = os.pipe()
                     os.close(read_end)
                     try:
-                        done = subprocess.run([sys.executable, launcher, source, *extra],
+                        done = subprocess.run([*self._cli_command(), source, *extra],
                                               stdout=subprocess.PIPE, stderr=write_end,
-                                              text=True, check=False)
+                                              text=True, check=False, cwd=folder)
                     finally:
                         os.close(write_end)
                     self.assertEqual(done.returncode, expected, done.stdout)
@@ -610,6 +619,84 @@ class TestStageProgress(unittest.TestCase):
                     with self.assertRaises(SystemExit) as raised:
                         main()
                 self.assertEqual(raised.exception.code, expected)
+
+    def test_absent_stderr_never_writes_to_stdout(self):
+        # stderr closed at startup is None, and print(file=None) writes
+        # to stdout: progress and the save message must be dropped, not
+        # land on stdout under -o, and --debug's traceback must not
+        # replace exit 4 (or reach stdout) either.
+        class BrokenFake:
+            diagnostics = ()
+
+            def module_docstring_literal(self):
+                return None
+
+            def decompile(self, progress=None):
+                raise RuntimeError("boom")
+
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            target = os.path.join(folder, "recovered.py")
+            out = io.StringIO()
+            with patch("sys.argv", ["pycrefine", pyc, "-o", target]), \
+                    contextlib.redirect_stdout(out), patch("sys.stderr", None):
+                main()   # exits 0: no SystemExit
+            with open(target, encoding="utf-8") as handle:
+                self.assertIn("x = 1", handle.read())
+            self.assertEqual(out.getvalue(), "")
+
+            out = io.StringIO()
+            with patch("sys.argv", ["pycrefine", "--debug", "mod.pyc"]), \
+                    patch.object(cli, "get_decompiler", return_value=BrokenFake()), \
+                    contextlib.redirect_stdout(out), patch("sys.stderr", None), \
+                    self.assertRaises(SystemExit) as raised:
+                main()
+            self.assertEqual(raised.exception.code, 4)
+            self.assertNotIn("Traceback", out.getvalue())
+
+    def test_absent_stdout_is_a_write_error_not_a_crash(self):
+        # Sibling shape: stdout closed at startup is None, which must
+        # take the one-line write-error exit, not an AttributeError.
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            err = io.StringIO()
+            with patch("sys.argv", ["pycrefine", pyc]), \
+                    patch("sys.stdout", None), contextlib.redirect_stderr(err), \
+                    self.assertRaises(SystemExit) as raised:
+                main()
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn("could not write", err.getvalue())
+
+    @unittest.skipUnless(os.name == "posix", "closing descriptors is a POSIX shape")
+    def test_closed_stderr_descriptor_keeps_the_exit_status(self):
+        # Descriptor 2 closed after startup: silencing stderr opens
+        # /dev/null onto descriptor 2 itself, and closing it again
+        # leaves the shutdown flush to fail with status 120. Closed
+        # at startup, stderr is absent and stdout must stay clean.
+        script = ("import os, sys; os.close(2); "
+                  "sys.argv = ['pycrefine', sys.argv[1], '-o', sys.argv[2]]; "
+                  "from pycrefine.cli import main; main()")
+        with tempfile.TemporaryDirectory() as folder:
+            pyc = self._pyc(folder, "x = 1\n")
+            target = os.path.join(folder, "recovered.py")
+            env = dict(os.environ)
+            if not os.environ.get("PYCREFINE_REQUIRE_INSTALLED"):
+                src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+                env["PYTHONPATH"] = src
+            done = subprocess.run([sys.executable, "-c", script, pyc, target],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, check=False, cwd=folder, env=env)
+            self.assertEqual(done.returncode, 0, done.stdout)
+            self.assertEqual(done.stdout, "")
+
+            os.remove(target)
+            done = subprocess.run([*self._cli_command(), pyc, "-o", target],
+                                  stdout=subprocess.PIPE, text=True, check=False,
+                                  cwd=folder, preexec_fn=lambda: os.close(2))
+            self.assertEqual(done.returncode, 0, done.stdout)
+            self.assertEqual(done.stdout, "")
+            with open(target, encoding="utf-8") as handle:
+                self.assertIn("x = 1", handle.read())
 
 
 if __name__ == "__main__":
