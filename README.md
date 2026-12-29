@@ -17,6 +17,12 @@ and works both as a command and as a library.
 
 ```console
 $ pycrefine __pycache__/report.cpython-312.pyc
+# [1/5] Loading bytecode... [done]
+# [2/5] Decoding instructions... [done]
+# [3/5] Reconstructing source... [done]
+# [4/5] Post-processing... [done]
+# [5/5] Finalizing output... [done]
+
 def summarize(rows, limit=10):
     totals = {}
     for name, amount in rows:

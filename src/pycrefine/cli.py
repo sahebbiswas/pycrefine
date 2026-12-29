@@ -4,7 +4,7 @@ import importlib
 import os
 import sys
 import traceback
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Tuple
 from .diagnostics import DecompilationError, comment_block
 from .loader import get_decompiler
 
@@ -65,6 +65,106 @@ class _VersionAction(argparse.Action):
         _write_stdout(f"pycrefine {_version()}", "the version")
         parser.exit()
 
+# The CLI progress stages (#443), in pipeline order. Stages 2-4 are reported by
+# the decompiler at its real boundaries (see DecompilerGeneric.decompile);
+# loading and finalizing belong to the CLI itself.
+_PROGRESS_STAGES = (
+    "Loading bytecode",
+    "Decoding instructions",
+    "Reconstructing source",
+    "Post-processing",
+    "Finalizing output",
+)
+
+
+class _Progress:
+    """
+    Streaming stage progress for the CLI (#443).
+
+    Lines go to stdout as ``#`` comments when the source goes to stdout, so
+    redirecting stdout to a ``.py`` file stays valid Python, and to stderr
+    when ``-o`` sends the source to a file, so the file holds source only.
+    Every line is flushed as its stage completes. ``--quiet`` disables the
+    writer entirely, restoring source-only stdout.
+    """
+
+    def __init__(self, enabled: bool, to_stderr: bool) -> None:
+        self.enabled = enabled
+        self.to_stderr = to_stderr
+        self.current = 1   # the stage in progress, for the [failed] line
+        self._reported = 0
+
+    def _line(self, stage: int, marker: str) -> None:
+        if not self.enabled:
+            return
+        text = f"# [{stage}/{len(_PROGRESS_STAGES)}] {_PROGRESS_STAGES[stage - 1]}... [{marker}]"
+        if self.to_stderr:
+            print(text, file=sys.stderr, flush=True)
+        else:
+            _write_stdout(text, "the progress report")
+
+    def done(self, stage: int) -> None:
+        """Report *stage* complete; stages are reported once, in order."""
+        if stage <= self._reported:
+            return
+        self._reported = stage
+        self.current = min(stage + 1, len(_PROGRESS_STAGES))
+        self._line(stage, "done")
+
+    def failed(self) -> None:
+        """Report the stage in progress as failed, never as done."""
+        if self._reported < len(_PROGRESS_STAGES):
+            self._line(self.current, "failed")
+
+
+
+def _load(args: argparse.Namespace, progress: _Progress) -> Tuple[Any, Optional[str]]:
+    """Stage 1: load the .pyc; print a module docstring ahead of stdout progress (#443)."""
+    decompiler = get_decompiler(args.input, args.beautification_level, strict=args.strict)
+    docstring = None
+    if progress.enabled and not args.output:
+        # Progress comments must not displace a leading module docstring:
+        # print it first, as the decompiler renders it, and strip the same
+        # text from the reconstructed source in _finalise.
+        peek = getattr(decompiler, "module_docstring_literal", None)
+        docstring = peek() if peek is not None else None
+        if not isinstance(docstring, str):
+            docstring = None
+        if docstring is not None:
+            _write_stdout(docstring + "\n")
+    progress.done(1)
+    return decompiler, docstring
+
+
+def _finalise(args: argparse.Namespace, progress: _Progress, output_text: str,
+              header: str, docstring: Optional[str]) -> None:
+    """Stage 5: write the source to its destination, progress aside (#443)."""
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(header + output_text)
+        except OSError as e:
+            progress.failed()
+            print(f"Error: Failed to save decompiled output to {args.output}: {e}", file=sys.stderr)
+            sys.exit(1)
+        progress.done(5)
+        print(f"Decompiled output saved to {args.output}", file=sys.stderr)
+        return
+    if docstring is not None and output_text.startswith(docstring):
+        # Already on stdout, ahead of the progress comments; a diagnostic
+        # header, when present, sits between the comments and the code.
+        output_text = output_text[len(docstring):].lstrip("\n")
+    output_text = header + output_text
+    if output_text and output_text.strip():
+        progress.done(5)
+        _write_stdout("\n" + output_text if progress.enabled else output_text)
+    elif docstring is not None:
+        progress.done(5)   # a module that is only its docstring
+    else:
+        progress.failed()
+        print(f"Warning: Decompiler returned no source code for {args.input}", file=sys.stderr)
+        sys.exit(1)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -89,46 +189,44 @@ def main() -> None:
     )
 
     parser.add_argument(
+        "--quiet", action="store_true",
+        help="Suppress the stage progress lines. Without --quiet, progress is written as '#' comment lines to standard output (so redirected output stays valid Python), or to standard error when -o writes the source to a file; --quiet restores source-only standard output."
+    )
+
+    parser.add_argument(
         "--debug", action="store_true",
         help="Print the full Python traceback when pycrefine fails internally (exit status 4)."
     )
 
     args = parser.parse_args()
+    progress = _Progress(enabled=not args.quiet, to_stderr=bool(args.output))
 
     try:
-        decompiler = get_decompiler(args.input, args.beautification_level, strict=args.strict)
-        output_text = decompiler.decompile()
+        decompiler, docstring = _load(args, progress)
+        output_text = decompiler.decompile(progress=progress.done if progress.enabled else None)
+        progress.current = 5
         diagnostics = list(getattr(decompiler, "diagnostics", ()))
+        header = ""
         if diagnostics and output_text and output_text.strip():
             for d in diagnostics:
                 print(f"Warning: {d}", file=sys.stderr)
-            output_text = comment_block(diagnostics) + output_text
-
-        if args.output:
-            try:
-                with open(args.output, "w", encoding="utf-8") as f:
-                    f.write(output_text)
-                print(f"Decompiled output saved to {args.output}", file=sys.stderr)
-            except OSError as e:
-                print(f"Error: Failed to save decompiled output to {args.output}: {e}", file=sys.stderr)
-                sys.exit(1)
-        else:
-            if output_text and output_text.strip():
-                _write_stdout(output_text)
-            else:
-                print(f"Warning: Decompiler returned no source code for {args.input}", file=sys.stderr)
-                sys.exit(1)
+            header = comment_block(diagnostics)
+        _finalise(args, progress, output_text, header, docstring)
 
     except DecompilationError as e:
+        progress.failed()
         print(f"Error: strict mode: {e}", file=sys.stderr)
         sys.exit(EXIT_STRICT_FAILURE)
     except ValueError as e:
+        progress.failed()
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     except OSError as e:
+        progress.failed()
         print(f"Error: cannot read {e.filename or args.input}: {e.strerror or e}", file=sys.stderr)
         sys.exit(1)
     except Exception as e:  # broad: last-resort guard so a decompiler bug never ends in a bare traceback  # pylint: disable=broad-exception-caught
+        progress.failed()
         if args.debug:
             traceback.print_exc()
         else:

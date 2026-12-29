@@ -3,7 +3,7 @@ import ast
 import dis
 import sys
 import types
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from .state import PrescanState
 from ..analysis import (normalise_common_constants, normalise_delegated_virtual_iterators,
                         normalise_virtual_iterators, parse_exception_table)
@@ -210,7 +210,7 @@ class DecompilerBase:
         number = dis.opmap[name] if name in _SPLIT_PIECES and ins.arg is None else ins.opcode
         return dis.stack_effect(number, arg if number >= dis.HAVE_ARGUMENT else None, jump=False)
 
-    def decompile(self) -> str:
+    def decompile(self, progress: Optional[Callable[[int], None]] = None) -> str:
         """
         Decompile the stored code object into a human-readable Python source string.
 

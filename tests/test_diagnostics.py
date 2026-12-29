@@ -239,7 +239,8 @@ class TestCli(unittest.TestCase):
             gd.return_value.diagnostics = [diag]
             code, out, err = self._run([], CLEAN_SRC)
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("# pycrefine: 1 place"))
+        self.assertIn("# pycrefine: 1 place", out)   # after the progress comments (#443)
+        self.assertLess(out.index("[5/5]"), out.index("# pycrefine:"))
         self.assertIn("x = 1", out)
         self.assertIn("Warning: unsupported_opcode", err)
 
@@ -249,7 +250,8 @@ class TestCli(unittest.TestCase):
             gd.return_value.decompile.side_effect = DecompilationError(diag)
             code, out, err = self._run(["--strict"], CLEAN_SRC)
         self.assertEqual(code, 3)
-        self.assertEqual(out, "")
+        self.assertNotIn("x = 1", out)   # progress comments only, no source (#443)
+        self.assertIn("[failed]", out)
         self.assertIn("strict mode", err)
 
     def test_public_names_are_exported(self):

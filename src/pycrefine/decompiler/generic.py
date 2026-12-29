@@ -4,7 +4,7 @@ import keyword
 import re
 import types
 from dataclasses import replace
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from .._constants import (
     _AUG_ASSIGN_MAP,
     _FILLER_OPS,
@@ -41,7 +41,7 @@ from ..diagnostics import (AMBIGUOUS_EXPRESSION, INTERNAL_ERROR, STACK_UNDERFLOW
 from .state import DocState, EmissionState, PrescanState
 from ..instructions import (BytecodeInstruction, _const_repr, _copy_signature, _is_anonymous_func_body,
                             _match_finally_copy, _render_func_tuple, _without_await_parentheses)
-from ..analysis import (COMMON_CONSTANT_NAMES, HandlerClassification, classify_handlers,
+from ..analysis import (COMMON_CONSTANT_NAMES, COMMON_CONSTANT_VALUES, HandlerClassification, classify_handlers,
                         split_superinstructions)
 from ..postprocess import _string_continuation_rows, collapse_chained_comparisons, post_process_source
 
@@ -380,6 +380,31 @@ class DecompilerGeneric(DecompilerBase):
         self._append_reconstructed(self._docstring_literal(doc))
         self.doc.doc_line_count = len(self.reconstructed) - before
         self.has_doc = True
+
+    def module_docstring_literal(self) -> Optional[str]:
+        """
+        The rendered module docstring, or None, read from the first instructions
+        before ``decompile()`` runs (#443). The CLI prints it ahead of its stdout
+        progress comments so they cannot displace the docstring, then drops the
+        same text from the reconstructed source. Only a module body qualifies:
+        a constant string stored to ``__doc__`` as the first statement, the same
+        shape ``decompile()`` recognises (including 3.15's ``LOAD_COMMON_CONSTANT``
+        spelling of an empty docstring, before normalisation rewrites it).
+        """
+        if self.indent_level > 0 or self.code_obj.co_flags & 0x1:
+            return None
+        instrs = [ins for ins in self._native_instructions()
+                  if ins.opname not in ("RESUME", "NOP", "CACHE", "NOT_TAKEN")]
+        if len(instrs) < 2 or instrs[1].opname != "STORE_NAME" or instrs[1].argval != "__doc__":
+            return None
+        first = instrs[0]
+        if first.opname == "LOAD_CONST" and isinstance(first.argval, str):
+            return self._docstring_literal(first.argval)
+        if first.opname == "LOAD_COMMON_CONSTANT":
+            value = COMMON_CONSTANT_VALUES.get(first.arg)  # type: ignore[arg-type]
+            if isinstance(value, str):
+                return self._docstring_literal(value)
+        return None
 
     def _scope_declarations(self) -> List[str]:
         """
@@ -1006,7 +1031,13 @@ class DecompilerGeneric(DecompilerBase):
             return instrs[1].offset
         return 2
 
-    def decompile(self) -> str:
+    @staticmethod
+    def _report_progress(progress: Optional[Callable[[int], None]], stage: int) -> None:
+        """Tell the CLI a pipeline stage completed, when it asked (#443)."""
+        if progress is not None:
+            progress(stage)
+
+    def decompile(self, progress: Optional[Callable[[int], None]] = None) -> str:
         """
         Decompile the stored code object into a human-readable Python source string.
 
@@ -1025,6 +1056,7 @@ class DecompilerGeneric(DecompilerBase):
         self._collapse_inlined_comprehensions()
         self._report_async_comprehensions()
         self._fold_inlined_builtin_calls()
+        self._report_progress(progress, 2)   # decoding instructions done (#443)
         self._prescan_bare_clauses()      # (before the handlers of a `try: pass` leave the stream)
         self._drop_unreachable_handlers()
         self.pc = 0
@@ -1100,7 +1132,10 @@ class DecompilerGeneric(DecompilerBase):
             self._append_reconstructed("return None" if self.code_obj.co_name == "<lambda>" else "pass")
 
         raw_source = "\n".join(str(s) for s in self.reconstructed).rstrip()
-        return post_process_source(raw_source, beautification_level=self.beautification_level)
+        self._report_progress(progress, 3)   # reconstructing source done (#443)
+        result = post_process_source(raw_source, beautification_level=self.beautification_level)
+        self._report_progress(progress, 4)   # post-processing done (#443)
+        return result
 
     def _decompile_step(self, instr: BytecodeInstruction) -> None:
         """Decompile one instruction of the main pass (``self.pc`` is already past it)."""
