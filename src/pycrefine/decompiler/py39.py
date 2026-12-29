@@ -1325,7 +1325,9 @@ class Decompiler39(DecompilerGeneric):
                     fi.offset for fi in self.instructions if fi.opname == "FOR_ITER"
                 }
                 if isinstance(jt, int) and (jt in _for_iter_offsets or self._is_innermost_while_head(jt, jmp.offset)):
-                    self._append_reconstructed("continue")
+                    # (a break threaded to an enclosing loop's head is classified as one: #382)
+                    self._append_reconstructed(
+                        "break" if jmp.offset in self.prescan.exc_handler_break_offsets else "continue")
                     self.pc = look + 1   # consume the JUMP_ABSOLUTE
                     # (a conditional jump to the code right after it: the `continue` ends an `if`, and the clause
                     # goes on with what follows)
