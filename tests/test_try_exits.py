@@ -98,7 +98,6 @@ class TestTryExits(unittest.TestCase):
                          "            out.append('z')\n            continue\n        except ValueError:\n            break\n"
                          "        out.append('end')\n    return out\n", ([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0))
 
-    @unittest.skipIf(sys.version_info[:2] == (3, 14), "3.14 rebuilds the inner loop wrongly (#382)")
     def test_if_ending_in_break_out_of_an_inner_loop_inside_an_except_clause(self):
         self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n        m = 0\n        while m < 2:\n            m += 1\n"
                          "            try:\n                out.append(10 // xs[m - 1])\n            except ZeroDivisionError:\n"
@@ -106,7 +105,6 @@ class TestTryExits(unittest.TestCase):
                          "            out.append('end')\n        out.append('e')\n    return out\n",
                          ([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0), ([0, 0, 0], 0))
 
-    @unittest.skipIf(sys.version_info[:2] == (3, 14), "3.14 rebuilds the inner loop wrongly (#382)")
     def test_if_ending_in_break_when_the_inner_loop_ends_the_outer_body(self):
         head = ("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n        m = 0\n        while m < 2:\n            m += 1\n"
                 "            try:\n                out.append(10 // xs[m - 1])\n            except ZeroDivisionError:\n"
@@ -114,6 +112,14 @@ class TestTryExits(unittest.TestCase):
         calls = (([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0), ([0, 0, 0], 0), ([2, 0], 0))
         self.assert_same(head + "                continue\n            out.append('end')\n    return out\n", *calls)
         self.assert_same(head + "    return out\n", *calls)
+
+    def test_if_ending_in_break_when_a_while_ends_a_for_body(self):
+        # The break is threaded straight to the FOR_ITER head; it is not a continue.
+        self.assert_same("    out = []\n    for n in range(3):\n        m = 0\n        while m < 2:\n            m += 1\n"
+                         "            try:\n                out.append(10 // xs[m - 1])\n            except ZeroDivisionError:\n"
+                         "                if len(out) > 1:\n                    break\n                out.append('z')\n                continue\n"
+                         "            out.append('end')\n    return out\n",
+                         ([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0), ([0, 0, 0], 0))
 
     def _nested_finally(self, clause, handlers=""):
         return ("    try:\n        if stop == 1:\n            raise ValueError\n        if stop == 2:\n            raise KeyError\n"

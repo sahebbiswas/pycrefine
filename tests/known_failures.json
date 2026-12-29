@@ -19,16 +19,5 @@
         "tests/test_nested_try_with_finally.py::TestNestedTryWithFinally::test_the_finally_belongs_to_the_outer_statement"
       ]
     }
-  ],
-  "3.15": [
-    {
-      "issue": 382,
-      "reason": "an if ending in break out of an inner while loop inside an except clause rebuilds the inner loop wrongly, as on 3.14",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_out_of_an_inner_loop_inside_an_except_clause",
-        "tests/test_try_exits.py::TestTryExits::test_if_ending_in_break_when_the_inner_loop_ends_the_outer_body"
-      ]
-
-    }
   ]
 }

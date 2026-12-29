@@ -4291,10 +4291,20 @@ class DecompilerGeneric(DecompilerBase):
             return cached
         instrs = self.instructions
         last = None
+        handler_last = None
         for k, ins in enumerate(instrs):
             if ((self._is_backward_instruction(ins) or self._is_conditional_back_jump(ins))
                     and ins.offset not in self.prescan.inner_back_jumps and self._get_jump_target(ins) == body_start):
-                last = k
+                # A handler that continues the loop jumps back to its head from the
+                # cold handler table, past the loop's own closing back-edge (3.14
+                # `while` re-enters at the condition, as `continue` does): that jump
+                # is not the closing back-edge unless it is the only one (#382).
+                if self._is_handler_exit_back_jump(k):
+                    handler_last = k
+                else:
+                    last = k
+        if last is None:
+            last = handler_last
         if last is None:
             end = instrs[-1].offset + 2
         else:
@@ -4835,6 +4845,39 @@ class DecompilerGeneric(DecompilerBase):
             if loop_end is not None and self._get_jump_target(jf) >= loop_end:
                 self.prescan.exc_handler_jump_offsets.add(jf.offset)
                 self.prescan.exc_handler_break_offsets.add(jf.offset)
+            elif self._handler_jump_is_threaded_break(jf):
+                # A `break` out of a loop that ends its enclosing loop's body is threaded
+                # straight to that loop's head: from inside the inner loop that jump is a
+                # `break`, not the `continue` its target alone suggests (#382).
+                self.prescan.exc_handler_jump_offsets.add(jf.offset)
+                self.prescan.exc_handler_break_offsets.add(jf.offset)
+                self.prescan.exc_handler_continue_offsets.discard(jf.offset)
+
+    def _handler_jump_is_threaded_break(self, jf: BytecodeInstruction) -> bool:
+        """Whether handler jump *jf* breaks the innermost loop around its `try`, threaded to an enclosing head."""
+        target = self._get_jump_target(jf)
+        if not isinstance(target, int):
+            return False
+        at = self._protected_offset(jf.offset)
+        inner_while = None
+        for body_start in self.prescan.while_header_targets:
+            if body_start <= at < self._loop_end_after(body_start) \
+                    and (inner_while is None or body_start > inner_while):
+                inner_while = body_start
+        inner_for = None
+        for x in self.instructions:
+            if x.opname == "FOR_ITER" and x.offset < at < self._get_jump_target(x) \
+                    and (inner_for is None or x.offset > inner_for):
+                inner_for = x.offset
+        if inner_for is not None and (inner_while is None or inner_for > inner_while):
+            return target < inner_for and (target in {x.offset for x in self.instructions
+                                                      if x.opname == "FOR_ITER"}
+                                           or self._is_while_head(target))
+        if inner_while is not None:
+            return target < inner_while and not self._is_while_head(target, only={inner_while}) \
+                and (target in {x.offset for x in self.instructions if x.opname == "FOR_ITER"}
+                     or self._is_while_head(target))
+        return False
 
     def _is_loop_head_jump(self, ins: BytecodeInstruction, before: int) -> bool:
         """True if *ins* jumps back to the head of a loop that starts before *before* (a `continue`)."""

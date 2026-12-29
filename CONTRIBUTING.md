@@ -64,8 +64,7 @@ for v in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do uv run --no-project --python "$v"
 3.10 is only partly supported. Its known failures are listed in
 [`tests/known_failures.json`](tests/known_failures.json), grouped by the issue that tracks
 each one, and run as strict expected failures: CI stays green while the gap exists and goes
-red when a listed test starts to pass. (The file's 3.15 section records that version's
-remaining failures the same way, grouped by the issue that tracks each one.) **When you fix a gap, delete its entries** (and
+red when a listed test starts to pass. **When you fix a gap, delete its entries** (and
 close the issue). A test that checks several cases with `subTest(case=name)` is listed
 under `"cases"` instead, with the names of the cases that fail: pytest reports each
 subtest separately, so only those cases are expected to fail (strictly, like a test) and
