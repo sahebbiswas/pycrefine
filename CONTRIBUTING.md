@@ -61,7 +61,7 @@ CI runs all of these on every pull request; run them locally first.
 for v in 3.9 3.10 3.11 3.12 3.13 3.14 3.15; do uv run --no-project --python "$v" --with pytest python -m pytest -q; done
 ```
 
-3.10 is only partly supported. Its known failures are listed in
+3.10 is only partly supported. Known failures on any version are listed in
 [`tests/known_failures.json`](tests/known_failures.json), grouped by the issue that tracks
 each one, and run as strict expected failures: CI stays green while the gap exists and goes
 red when a listed test starts to pass. **When you fix a gap, delete its entries** (and

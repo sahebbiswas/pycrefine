@@ -121,6 +121,30 @@ class TestTryExits(unittest.TestCase):
                          "            out.append('end')\n    return out\n",
                          ([1, 2, 5], 0), ([0, 1, 0, 2], 0), ([0, 0], 0), ([0, 0, 0], 0))
 
+    def test_early_continue_before_a_try_that_ends_the_body(self):
+        # No closing back-edge: the body ends in the try/except, so the
+        # handler's `continue` is the loop's end, not the early `continue`.
+        self.assert_same("    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        if m == 1:\n            continue\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n"
+                         "            if m > 1:\n                break\n"
+                         "            continue\n    return 0\n",
+                         ([5], 0))
+
+    def test_handler_continue_in_a_while_true_opening_with_a_try(self):
+        # The loop is recorded under both NOP heads (the `while True:` and
+        # the `try`); the handler's `continue` to the first is not a
+        # threaded `break` out of the second.
+        self.assert_same("    out = []\n    for n in range(2):\n        m = 0\n"
+                         "        while True:\n            try:\n                m += 1\n"
+                         "                if m == 1:\n                    raise IndexError\n"
+                         "                out.append(m)\n"
+                         "                if m > 0:\n                    break\n"
+                         "            except IndexError:\n                continue\n"
+                         "        out.append('end')\n    return out\n",
+                         ([], 0))
+
     def _nested_finally(self, clause, handlers=""):
         return ("    try:\n        if stop == 1:\n            raise ValueError\n        if stop == 2:\n            raise KeyError\n"
                 "    except ValueError:\n" + clause + handlers +
