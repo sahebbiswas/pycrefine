@@ -4966,11 +4966,16 @@ class DecompilerGeneric(DecompilerBase):
         A `while True:` whose body opens with a `try` is recorded under both
         NOPs: the closing back-edge targets the `try` NOP, a handler
         `continue` targets the loop NOP just before it. The heads are
-        equivalent when nothing but trivial ops lies between them and no
-        third head does (that would be an enclosing loop of its own).
+        equivalent only when the later head is that `try` NOP, nothing but
+        trivial ops lies between them and no third head does (that would be
+        an enclosing loop of its own). Trivial ops alone also separate the
+        heads of distinct nested loops (`while True: pass` opening a
+        `while True:`), which must not merge (#444).
         """
         heads = self.prescan.while_header_targets
         if heads.get(target) != -1 or heads.get(inner_while) != -1:
+            return False
+        if inner_while not in self.prescan.try_nop_offsets:
             return False
         if any(target < head < inner_while for head in heads):
             return False

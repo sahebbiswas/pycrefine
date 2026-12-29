@@ -1,4 +1,13 @@
 {
+  "3.9": [
+    {
+      "issue": 449,
+      "reason": "nested while True loops separated only by a pass merge into one loop, losing the inner break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_loops_are_not_one_loop"
+      ]
+    }
+  ],
   "3.10": [
     {
       "issue": 301,

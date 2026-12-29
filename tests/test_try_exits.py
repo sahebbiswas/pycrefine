@@ -189,6 +189,21 @@ class TestTryExits(unittest.TestCase):
                          "        out.append('end')\n    return out\n",
                          ([], 0))
 
+    def test_nested_while_true_loops_are_not_one_loop(self):
+        # Only trivial ops separate the two loop heads, as they separate
+        # the twin heads of a `while True:` opening with a `try`; without
+        # a try the heads are distinct nested loops, and merging them
+        # loses the inner `break` (#444). Still wrong on 3.9 (#449).
+        # The `pop` bounds the merged-loop output, which would otherwise
+        # append for ever instead of failing the comparison.
+        self.assert_same("    out = []\n    m = 0\n    while True:\n        pass\n"
+                         "        while True:\n            m += 1\n"
+                         "            out.append(xs.pop())\n"
+                         "            if m >= 2:\n                break\n"
+                         "        if stop:\n            break\n"
+                         "        stop = 1\n    out.append('end')\n    return out\n",
+                         ([1, 2, 3, 4, 5], 0), ([1, 2, 3], 1))
+
     def _nested_finally(self, clause, handlers=""):
         return ("    try:\n        if stop == 1:\n            raise ValueError\n        if stop == 2:\n            raise KeyError\n"
                 "    except ValueError:\n" + clause + handlers +
