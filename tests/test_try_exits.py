@@ -130,7 +130,51 @@ class TestTryExits(unittest.TestCase):
                          "        except IndexError:\n"
                          "            if m > 1:\n                break\n"
                          "            continue\n    return 0\n",
-                         ([5], 0))
+                         ([5], 0), ([], 0))
+
+    def test_try_ending_a_while_condition_body(self):
+        # The try is the last statement of the body and ends in `break`:
+        # its handlers belong where the loop ends, not after the code
+        # that follows the loop.
+        self.assert_same("    out = []\n    m = 0\n    while m < 3:\n"
+                         "        try:\n            m += 1\n"
+                         "            if m == 1:\n                raise IndexError\n"
+                         "            out.append(m)\n"
+                         "            if m > 0:\n                break\n"
+                         "        except IndexError:\n            continue\n"
+                         "    out.append('end')\n    return out\n",
+                         ([5], 0), ([], 0))
+
+    def test_handler_break_in_a_while_true_opening_with_a_try(self):
+        self.assert_same("    out = []\n    for n in range(2):\n        m = 0\n"
+                         "        while True:\n            try:\n                m += 1\n"
+                         "                if m == 1:\n                    raise IndexError\n"
+                         "                out.append(m)\n"
+                         "                if m > 0:\n                    break\n"
+                         "            except IndexError:\n                break\n"
+                         "        out.append('end')\n    return out\n",
+                         ([5], 0), ([], 0))
+
+    def test_statement_before_an_early_continue_before_a_try(self):
+        # The `continue` ends an `if` with a statement in it, and the body
+        # goes on into the try/except: it is not the loop's closing edge.
+        self.assert_same("    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        if m == 1:\n            m += 10\n            continue\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n"
+                         "            if m > 1:\n                break\n"
+                         "            continue\n    return 0\n",
+                         ([5], 0), ([], 0))
+
+    def test_continue_in_the_else_before_a_try(self):
+        self.assert_same("    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        if m != 1:\n"
+                         "            try:\n                return xs[0]\n"
+                         "            except IndexError:\n"
+                         "                if m > 1:\n                    break\n"
+                         "                continue\n"
+                         "        else:\n            continue\n    return 0\n",
+                         ([5], 0), ([], 0))
 
     def test_handler_continue_in_a_while_true_opening_with_a_try(self):
         # The loop is recorded under both NOP heads (the `while True:` and

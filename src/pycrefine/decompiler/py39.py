@@ -587,8 +587,8 @@ class Decompiler39(DecompilerGeneric):
         if _top_is_try or _inner_try:
             if self._pop_block_return_39():
                 return
-            self._pop_block_break_path_39(instr)
-            finally_target, is_finally_pop, _closing_exc_cleanup = self._close_try_body_39()
+            _break_ends_try = self._pop_block_break_path_39(instr)
+            finally_target, is_finally_pop, _closing_exc_cleanup = self._close_try_body_39(_break_ends_try)
 
         elif self.blocks and self.blocks[-1][1] == "finally_wrapper":
             finally_target = self.blocks[-1][0]
@@ -790,8 +790,12 @@ class Decompiler39(DecompilerGeneric):
 
         return False
 
-    def _pop_block_break_path_39(self, instr: BytecodeInstruction) -> None:
-        """A `break` out of a loop around the try body: emit it while still inside the body, and hide its jumps."""
+    def _pop_block_break_path_39(self, instr: BytecodeInstruction) -> bool:
+        """A `break` out of a loop around the try body: emit it while still inside the body, and hide its jumps.
+
+        Returns True when the suppressed fallthrough exit shows the `if` the
+        break ends is also the end of the try body (#444).
+        """
         # Peek ahead for break/loop patterns (existing logic)
         look = self.pc
         while (look < len(self.instructions)
@@ -834,7 +838,7 @@ class Decompiler39(DecompilerGeneric):
                             dead += 1
 
                         self.prescan.finally_body_suppress = _fb
-                        # Fall through to pop the try_body block
+                        return True
 
             # Python 3.9 for-loop break inside try: the break path is
             # POP_BLOCK -> POP_TOP -> JUMP_ABSOLUTE(past FOR_ITER end).
@@ -881,9 +885,9 @@ class Decompiler39(DecompilerGeneric):
                         self.pc = look2 + 1
                         # Do NOT return here! This POP_BLOCK is the structural exit of the try_body
                         # for this execution path. Fall through to pop the block.
+        return False
 
-
-    def _close_try_body_39(self):
+    def _close_try_body_39(self, also_close_try: bool = False):
         """Close the try body that POP_BLOCK ends: returns ``(finally_target, is_finally_pop, closing_exc_cleanup)``."""
         is_finally_pop = False
         finally_target = self.blocks[-1][0]
@@ -891,8 +895,11 @@ class Decompiler39(DecompilerGeneric):
         if _finally_ts and finally_target in _finally_ts:
             is_finally_pop = True
 
-        # Check for 3.9 implicit finally (SETUP_FINALLY target reachable after POP_BLOCK fallthrough)
-        if not is_finally_pop:
+        # Check for 3.9 implicit finally (SETUP_FINALLY target reachable after POP_BLOCK fallthrough).
+        # Only when this POP_BLOCK closes the try body itself: after a `break`
+        # inside an `if` in the body the top block is that `if`, whose end is
+        # the suppressed fallthrough POP_BLOCK, not a finally (#444).
+        if not is_finally_pop and self.blocks[-1][1] in ("try_body", "exc_cleanup"):
             look = self.pc
             while look < len(self.instructions) and self.instructions[look].opname in ("NOP", "RESUME", "CACHE"):
                 look += 1
@@ -940,6 +947,11 @@ class Decompiler39(DecompilerGeneric):
 
         self.blocks.pop()
         if not _closing_exc_cleanup:
+            self.indent_level -= 1
+        if also_close_try and self.blocks and self.blocks[-1][1] == "try_body":
+            # The break ended the body: the except headers that follow sit
+            # at the try's own indent, not inside the `if` it ended.
+            finally_target = self.blocks.pop()[0]
             self.indent_level -= 1
         return finally_target, is_finally_pop, _closing_exc_cleanup
 
@@ -1295,6 +1307,11 @@ class Decompiler39(DecompilerGeneric):
         dead = self.instructions[self.pc:self.pc + 2]
         if [x.opname for x in dead] == ["POP_EXCEPT", "JUMP_ABSOLUTE"] and dead[1].argval == jump.argval:
             self.pc += 2
+            # The re-raise for an unmatched exception, and the jump after it
+            # back to the same head, are dead too once the clause continued.
+            dead = self.instructions[self.pc:self.pc + 2]
+            if [x.opname for x in dead] == ["RERAISE", "JUMP_ABSOLUTE"] and dead[1].argval == jump.argval:
+                self.pc += 2
 
     def _op_pop_except_39(self, instr: BytecodeInstruction) -> None:
         """POP_EXCEPT: the end of an except clause."""
