@@ -593,14 +593,225 @@ class TestTryExits(unittest.TestCase):
                          "        try:\n            return xs[0]\n"
                          "        except IndexError:\n            continue\n"
                          "        except KeyError:\n            out.append('k')\n"
-                         "    return 0\n",
-                         ([5], 0), ([], 0))
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0))
         self.assert_same("    out = []\n    m = 0\n    while m < 3:\n        m += 1\n"
                          "        try:\n            return xs[0]\n"
                          "        except IndexError:\n            continue\n"
                          "        except KeyError:\n            raise\n"
                          "    return 0\n",
-                         ([5], 0), ([], 0))
+                         ([5], 0), ([], 0), ({}, 0))
+
+    def test_earlier_try_before_a_multi_except_loop(self):
+        # An earlier try's cold handler sits right after the loop-exit
+        # return: it must not be taken for the loop's own handler, or
+        # the return lands between the loop's clauses (#451). The
+        # break/continue form renders invalid syntax on 3.9 (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0))
+
+    def test_earlier_try_before_a_fallthrough_clause(self):
+        # As above, with the second clause falling through to the
+        # copied loop condition instead of leaving (#451).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    out = []\n    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            continue\n"
+                         "        except KeyError:\n            out.append('k')\n"
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0))
+
+    def test_earlier_except_finally_before_a_multi_except_loop(self):
+        # The earlier try's finally re-raise handler is not a clause
+        # handler: resolving to it misplaces the exit return (#451).
+        # 3.9 renders invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    finally:\n        pass\n"
+                         "    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0))
+
+    def test_inner_try_inside_the_loop_try(self):
+        # The inner try shares the loop try's body start, so its
+        # handler precedes the loop's own in the cold table (#451).
+        # 3.9 renders invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            try:\n                return xs[0]\n"
+                         "            except TypeError:\n                return 8\n"
+                         "        except IndexError:\n            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_inner_except_finally_inside_the_loop_try(self):
+        # The inner finally re-raise handler sits between the inner
+        # and outer clause handlers in the cold table (#451).
+        # 3.9/3.10 are wrong (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            try:\n                return xs[0]\n"
+                         "            except TypeError:\n                return 8\n"
+                         "            finally:\n                pass\n"
+                         "        except IndexError:\n            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_earlier_try_inside_the_loop(self):
+        # A try before the loop's try, inside the loop: its handler
+        # is not the loop's own. 3.9-3.12 are wrong (#449).
+        self.assert_same("    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            len(xs)\n"
+                         "        except ValueError:\n            pass\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0))
+
+    def test_enclosing_try_around_the_loop(self):
+        # Past the loop's own handler lies the enclosing try's
+        # clause: the exit return must not be relocated past it.
+        # 3.9 renders invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    m = 0\n    try:\n        while m < 3:\n            m += 1\n"
+                         "            try:\n                return xs[0]\n"
+                         "            except IndexError:\n                break\n"
+                         "            except KeyError:\n                continue\n"
+                         "        return 0\n"
+                         "    except TypeError:\n        return 7\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_enclosing_try_with_a_fallthrough_clause(self):
+        # No clause jumps back, so the chain must not advance to
+        # the enclosing handler on its protected range alone (#451).
+        # 3.9 renders invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    out = []\n    m = 0\n    try:\n        while m < 3:\n            m += 1\n"
+                         "            try:\n                return xs[0]\n"
+                         "            except IndexError:\n                break\n"
+                         "            except KeyError:\n                out.append('k')\n"
+                         "        out.append('done')\n"
+                         "    except TypeError:\n        out.append('te')\n"
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_try_inside_a_loop_clause(self):
+        # A try embedded in a clause re-raises before the clauses
+        # end; the exit return belongs after all of them (#451).
+        # 3.9 renders invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    out = []\n    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            try:\n                len(xs)\n"
+                         "            except TypeError:\n                out.append('ct')\n"
+                         "            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_clause_try_inside_an_enclosing_try(self):
+        # The clause break jumps back to the exit block from inside
+        # the clauses; that is not the condition trampoline (#451).
+        # 3.9 renders invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    out = []\n    m = 0\n    try:\n        while m < 3:\n            m += 1\n"
+                         "            try:\n                return xs[0]\n"
+                         "            except IndexError:\n                try:\n                    len(xs)\n"
+                         "                except TypeError:\n                    out.append('ct')\n"
+                         "                break\n"
+                         "            except KeyError:\n                continue\n"
+                         "        out.append('done')\n"
+                         "    except TypeError:\n        out.append('te')\n"
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_inner_fallthrough_try_inside_an_enclosing_try(self):
+        # The enclosing handler also protects ranges inside the
+        # loop; its earliest range starts before the guard (#451).
+        # 3.10/3.11 render invalid syntax (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    try:\n        out = []\n        m = 0\n        while m < 3:\n            m += 1\n"
+                         "            try:\n                try:\n                    out.append(xs[0])\n"
+                         "                except TypeError:\n                    out.append('it')\n"
+                         "            except IndexError:\n                break\n"
+                         "            except KeyError:\n                continue\n"
+                         "            out.append('done')\n"
+                         "    except TypeError:\n        out.append('te')\n"
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_earlier_try_adjacent_to_the_loop(self):
+        # No statement between the earlier try and the loop: its
+        # merge label is the loop head. 3.9 and 3.12-3.15 render
+        # invalid syntax (#449).
+        self.assert_same("    m = 0\n    try:\n        len(xs)\n"
+                         "    except ValueError:\n        pass\n"
+                         "    while m < 3:\n        m += 1\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            break\n"
+                         "        except KeyError:\n            continue\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_earlier_try_before_continue_and_raise_clauses(self):
+        # 3.12-3.15 emit the exit return between the clauses (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    m = 0\n    while m < 3:\n        m += 1\n"
+                         "        try:\n            return xs[0]\n"
+                         "        except IndexError:\n            continue\n"
+                         "        except KeyError:\n            raise\n"
+                         "    return 0\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "except* needs 3.11+")
+    def test_enclosing_except_star(self):
+        # 3.12/3.13 drop the enclosing except* clause (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    out = []\n    m = 0\n    try:\n        while m < 3:\n            m += 1\n"
+                         "            try:\n                return xs[0]\n"
+                         "            except IndexError:\n                break\n"
+                         "            except KeyError:\n                out.append('k')\n"
+                         "        out.append('done')\n"
+                         "    except* TypeError:\n        out.append('te')\n"
+                         "    return out\n",
+                         ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_earlier_try_before_a_retry_loop(self):
+        # The earlier try records a merge before the loop; only a
+        # merge inside the loop may shorten its block, or the tail
+        # and post-loop code stay inside the outer try (#451).
+        # 3.9/3.10 and 3.14/3.15 are wrong as without it (#449).
+        self.assert_same("    try:\n        len(xs)\n    except ValueError:\n        pass\n"
+                         "    out = []\n    m = 0\n    while True:\n"
+                         "        try:\n            m += 1\n"
+                         "            if m > 5:\n                break\n            pass\n"
+                         "            try:\n                out.append(xs.pop())\n"
+                         "            except IndexError:\n                out.append('inner')\n"
+                         "                raise\n"
+                         "        except IndexError:\n            continue\n"
+                         "        out.append('tail')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1, 2, 3], 0), ([], 0))
+
+    def test_multiline_finally_handler_continue(self):
+        # The handler continue runs a two-line finally copy: that
+        # jump is not a second loop-closing back-edge (#451).
+        self.assert_same("    out = []\n    n = 0\n    while True:\n        n += 1\n"
+                         "        try:\n            if n == 2:\n                break\n"
+                         "        except ValueError:\n            continue\n"
+                         "        finally:\n            out.append(3)\n            out.append(4)\n"
+                         "    return out\n",
+                         ([], 0))
 
     def test_handler_continue_through_finally_with_a_tail(self):
         # The clause `continue` runs the finally copy, then jumps back:

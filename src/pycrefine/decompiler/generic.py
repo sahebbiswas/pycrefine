@@ -4092,6 +4092,59 @@ class DecompilerGeneric(DecompilerBase):
                         return t, block
         return None
 
+    def _loop_handler_after_earlier_try(self, guard_offset, target, after_block, entries):
+        """Index of the loop's own clause handler past an earlier try's handler, or None."""
+        instrs = self.instructions
+        candidates = []
+        for n in range(after_block, len(instrs) - 1):
+            if instrs[n].opname != "PUSH_EXC_INFO" or not any(
+                    x.opname in ("CHECK_EXC_MATCH", "CHECK_EG_MATCH")
+                    for x in instrs[n + 1:n + 5]):
+                continue
+            starts = [e.start for e in entries
+                      if e.target == instrs[n].offset and not e.lasti]
+            if starts and guard_offset < min(starts) < target:
+                candidates.append((min(starts), n))
+        handler_idx = (max(n for start, n in candidates
+                           if start == min(s for s, _ in candidates))
+                       if candidates else None)
+        while handler_idx is not None:
+            # A try nested in the loop try's body shares its start:
+            # its handler comes first, and the loop's own handler
+            # follows its clean-up. Advance along that chain, but
+            # stop at the loop's own handler: its clauses jump
+            # back to the loop head, unlike an inner try's, and
+            # past it lie enclosing or clause-embedded handlers.
+            reraise = self._handlers_end_index(handler_idx)
+            # The clauses end at the clean-up handler the table
+            # names for this handler; a try embedded in a clause
+            # re-raises sooner than that.
+            cleanup = next((e.target for e in entries
+                            if e.start == instrs[handler_idx].offset
+                            and e.lasti), None)
+            if any("JUMP" in ins.opname
+                   and isinstance(self._get_jump_target(ins), int)
+                   and self._get_jump_target(ins) <= guard_offset
+                   for ins in instrs[handler_idx:]
+                   if cleanup is None or ins.offset < cleanup):
+                break
+            nxt = next((n for n in range(reraise, min(reraise + 25, len(instrs) - 1))
+                        if instrs[n].opname == "PUSH_EXC_INFO"
+                        and any(x.opname in ("CHECK_EXC_MATCH", "CHECK_EG_MATCH")
+                                for x in instrs[n + 1:n + 5])
+                        # An enclosing try's handler protects code
+                        # from before the guard; never chain to it,
+                        # even when no clause jumps back (a
+                        # fallthrough clause on 3.12/3.13).
+                        and not any(e.target == instrs[n].offset
+                                    and e.start < guard_offset
+                                    for e in entries)), None) \
+                if reraise is not None else None
+            if nxt is None or nxt == handler_idx:
+                break
+            handler_idx = nxt
+        return handler_idx
+
     def _exit_block_before_handlers(self, guard_offset: int) -> Optional[Tuple[int, List[int], int]]:
         """
         3.14: the loop-exit `return` that sits between a loop's `try` body and its handlers.
@@ -4110,10 +4163,74 @@ class DecompilerGeneric(DecompilerBase):
         if (after_block + 1 >= len(instrs) or instrs[after_block].opname != "PUSH_EXC_INFO"
                 or instrs[after_block + 1].opname == "WITH_EXCEPT_START"):   # (a `with` exit handler, not an `except`)
             return None
-        if not self._handlers_all_leave(instrs[after_block].offset):
+        entries = self._exception_entries() or []
+        handler_idx = after_block
+        if entries and not any(e.target == instrs[after_block].offset
+                               and e.start > guard_offset for e in entries):
+            # The handler after the exit return belongs to an earlier
+            # try laid out cold past the loop, not to the loop's own
+            # try: its protected range starts before the guard. Resolve
+            # the loop's own handler further on instead (#451).
+            # A real clause handler (a finally re-raise handler has no
+            # CHECK_EXC_MATCH, and its protected range can start past
+            # the guard), protecting code between the guard and the
+            # exit return; the outermost such handler is the loop's
+            # own, past any try nested in its body.
+            # The earliest protected range decides ownership: an
+            # enclosing handler also protects ranges inside the loop,
+            # but its first range starts before the guard, and a
+            # clause-embedded handler's starts later than the loop
+            # try's. Among handlers sharing that earliest start (a
+            # try nested in the loop try's body), the later handler
+            # is the outer one.
+            handler_idx = self._loop_handler_after_earlier_try(
+                guard_offset, target, after_block, entries)
+            if handler_idx is None:
+                return None
+        elif not self._handlers_all_leave(instrs[handler_idx].offset):
             return None
-        reraise = self._handlers_end_index(after_block)
-        return None if reraise is None else (target, block, instrs[reraise].offset)
+        reraise = self._handlers_end_index(handler_idx)
+        if reraise is None:
+            return None
+        end = instrs[reraise].offset
+        cleanup = None
+        if handler_idx != after_block:
+            # A try embedded in a clause re-raises before the clauses
+            # end; the clean-up handler the table names for this
+            # handler is where they actually end.
+            cleanup = next((e.target for e in entries
+                            if e.start == instrs[handler_idx].offset
+                            and e.lasti), None)
+            if cleanup is not None and cleanup > end and any(
+                    ins.opname == "PUSH_EXC_INFO"
+                    for ins in instrs[handler_idx + 1:reraise]):
+                end = cleanup
+        if handler_idx != after_block and not self._handlers_all_leave(
+                instrs[handler_idx].offset):
+            # A clause falls through past the re-raise to the copied
+            # loop condition (3.12/3.13), whose exit jump trampolines
+            # back to the return: the handlers end at that jump, or
+            # the rejoin reads as a `break` (#451).
+            # Past the clauses themselves: a clause `break` also
+            # jumps back to the exit block, from inside them.
+            past = max(reraise, by_offset.get(cleanup, 0))
+            trampoline = next(
+                (ins.offset for n, ins in enumerate(instrs[past:], past)
+                 if ins.offset > end
+                 and ins.opname.startswith("JUMP_BACKWARD")
+                 and self._get_jump_target(ins) == target
+                 # The copied condition's exit jump lands on the
+                 # trampoline; other jumps back to the return (an
+                 # enclosing clause's copy) do not.
+                 and any(instrs[k].opname.startswith("POP_JUMP")
+                         and self._get_jump_target(instrs[k]) == ins.offset
+                         for k in (n - 1, n - 2) if k >= 0)), None)
+            # No fallthrough trampoline and the clauses do not all
+            # leave: this return is not the loop-exit block laid out
+            # before the handlers, so leave it to the ordinary paths
+            # rather than relocating it.
+            end = trampoline if trampoline is not None else None
+        return (target, block, end) if end is not None else None
 
     def _close_with_block(self, block_type: str, block_end: int) -> None:
         """Finish a closed `with` block: write the code only its exit handler reaches, and drop its recorded header."""
@@ -4357,25 +4474,32 @@ class DecompilerGeneric(DecompilerBase):
     def _pop_except_before_finally_copy(self, idx: int) -> bool:
         """
         Whether the jump at *idx* leaves a clause through its `finally`
-        copy: `POP_EXCEPT`, the inlined finally body (one line), then
-        the jump (`except E: continue` with a `finally`, #449).
+        copy: `POP_EXCEPT`, the inlined finally body, then the jump
+        (`except E: continue` with a `finally`, #449). The copy can
+        span several source lines (#451); the scan back stops at any
+        instruction that cannot fall through into the jump. A
+        `POP_BLOCK` sits between `POP_EXCEPT` and the copy on 3.9.
         """
         instrs = self.instructions
         if idx == 0 or instrs[idx].opname.startswith("POP_JUMP"):
             return False
-        lines = self._line_numbers()
-        line = lines[instrs[idx - 1].offset]
-        k = idx - 1
-        while k >= 0 and (lines[instrs[k].offset] == line
-                          or instrs[k].opname in _FILLER_OPS):
-            if "JUMP" in instrs[k].opname or instrs[k].opname in (
-                    "RETURN_VALUE", "RETURN_CONST", "RERAISE", "POP_EXCEPT",
-                    "PUSH_EXC_INFO", "CHECK_EXC_MATCH"):
-                break
-            k -= 1
-        while k >= 0 and instrs[k].opname == "POP_BLOCK":
-            k -= 1
-        return 0 <= k < idx - 1 and instrs[k].opname == "POP_EXCEPT"
+        for k in range(idx - 1, max(idx - 41, -1), -1):
+            name = instrs[k].opname
+            if name == "POP_EXCEPT":
+                # A `with` exit handler's clean-up also ends in
+                # POP_EXCEPT; it is not a clause leaving through a
+                # finally copy.
+                if any(x.opname == "WITH_EXCEPT_START"
+                       for x in instrs[max(k - 8, 0):k]):
+                    return False
+                return k < idx - 1
+            if "JUMP" in name or name in (
+                    "RETURN_VALUE", "RETURN_CONST", "RERAISE",
+                    "PUSH_EXC_INFO", "CHECK_EXC_MATCH", "SETUP_FINALLY",
+                    "SETUP_EXCEPT", "SETUP_WITH", "WITH_EXCEPT_START",
+                    "FOR_ITER"):
+                return False
+        return False
 
     def _find_inner_back_jumps(self) -> dict:
         """
@@ -9996,7 +10120,7 @@ class DecompilerGeneric(DecompilerBase):
             and isinstance(self._get_jump_target(ins), int)
             and self._get_jump_target(ins) > loop_end
             for ins in self.instructions)
-        if no_tail or any(merge < loop_end for merge in merges):
+        if no_tail or any(nop_body_start < merge < loop_end for merge in merges):
             # The handler is deferred at a merge inside the loop, before
             # the tail: the block closes at its closing back-edge and
             # post-loop code stays outside (#449).

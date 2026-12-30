@@ -12,14 +12,22 @@
       "issue": 449,
       "reason": "a retry loop whose raising statement is in a nested re-raising try loses the tail or the return",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
       ]
     },
     {
       "issue": 449,
       "reason": "a multi-except try whose first clause breaks and second continues renders invalid syntax",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_multi_except_break_then_continue"
+        "tests/test_try_exits.py::TestTryExits::test_multi_except_break_then_continue",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_multi_except_loop",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_except_finally_before_a_multi_except_loop",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_inside_the_loop_try",
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_try_around_the_loop",
+        "tests/test_try_exits.py::TestTryExits::test_try_inside_a_loop_clause",
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_try_with_a_fallthrough_clause",
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
     },
     {
@@ -34,6 +42,27 @@
       "reason": "three nested while True loops with no statement between merge into two loops",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_triple_nested_while_true_loops"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally inside the loop try, with an earlier try, renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_inside_the_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try immediately before the loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
       ]
     }
   ],
@@ -61,7 +90,8 @@
       "issue": 449,
       "reason": "a retry loop whose raising statement is in a nested re-raising try loses the tail or the return",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
       ]
     },
     {
@@ -69,6 +99,27 @@
       "reason": "a tail after a try ending in break inside nested while True loops renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally inside the loop try, with an earlier try, renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_inside_the_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner fallthrough try inside an enclosing try renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_fallthrough_try_inside_an_enclosing_try"
       ]
     }
   ],
@@ -79,16 +130,96 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner fallthrough try inside an enclosing try renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_fallthrough_try_inside_an_enclosing_try"
+      ]
     }
   ],
-  "3.12": [],
-  "3.13": [],
+  "3.12": [
+    {
+      "issue": 449,
+      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try immediately before the loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    }
+  ],
+  "3.13": [
+    {
+      "issue": 449,
+      "reason": "an earlier try immediately before the loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    }
+  ],
   "3.14": [
     {
       "issue": 449,
       "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try immediately before the loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
     }
   ],
@@ -97,7 +228,22 @@
       "issue": 449,
       "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try immediately before the loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
     }
   ]
