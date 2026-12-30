@@ -622,6 +622,29 @@ class TestTryExits(unittest.TestCase):
                          "    out.append('end')\n    return out\n",
                          ([2, 0, 5], 0), ([0], 0))
 
+    def test_handler_break_through_finally_with_a_tail(self):
+        # The clause `break` runs the finally copy, then jumps past
+        # the tail: dropping it hangs the loop (#449).
+        self.assert_same("    out = []\n    while True:\n        try:\n"
+                         "            out.append(xs.pop())\n"
+                         "            if xs:\n                break\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('fin')\n"
+                         "        out.append('tail')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1], 0), ([], 0))
+
+    def test_retry_loop_without_a_tail(self):
+        # No statement after the try: the handler-continue pass must
+        # still run, and the code after the loop stays outside (#449).
+        self.assert_same("    out = []\n    while True:\n        try:\n"
+                         "            out.append(xs.pop())\n"
+                         "            if xs:\n                break\n"
+                         "        except IndexError:\n"
+                         "            xs.extend([7, 8])\n            continue\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1], 0), ([1, 2], 0))
+
     def test_multi_except_break_then_continue(self):
         # 3.9 renders invalid syntax (#449).
         self.assert_same("    out = []\n    m = 0\n    while m < 3:\n        m += 1\n"

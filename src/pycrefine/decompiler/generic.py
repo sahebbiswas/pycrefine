@@ -5054,7 +5054,8 @@ class DecompilerGeneric(DecompilerBase):
                                                           "DELETE_FAST", "DELETE_NAME", "DELETE_DEREF", "DELETE_GLOBAL",
                                                           "LOAD_CONST"):
                 ahead -= 1   # (the clean-up of an `as` name sits between POP_EXCEPT and the jump)
-            if instrs[ahead].opname != "POP_EXCEPT":
+            if instrs[ahead].opname != "POP_EXCEPT" and not \
+                    self._pop_except_before_finally_copy(k):
                 continue
             loop_end = self._innermost_while_end(self._protected_offset(jf.offset))
             if loop_end is not None and self._try_contains_loop(jf.offset, loop_end):
@@ -5065,7 +5066,8 @@ class DecompilerGeneric(DecompilerBase):
             if loop_end is not None and self._get_jump_target(jf) >= loop_end:
                 self.prescan.exc_handler_jump_offsets.add(jf.offset)
                 self.prescan.exc_handler_break_offsets.add(jf.offset)
-            elif self._handler_jump_is_threaded_break(jf):
+            elif instrs[ahead].opname == "POP_EXCEPT" and \
+                    self._handler_jump_is_threaded_break(jf):
                 # A `break` out of a loop that ends its enclosing loop's body is threaded
                 # straight to that loop's head: from inside the inner loop that jump is a
                 # `break`, not the `continue` its target alone suggests (#382).
@@ -9979,7 +9981,22 @@ class DecompilerGeneric(DecompilerBase):
             # start: extending to the cold handler would swallow its
             # tail (#449).
             return loop_end
-        if any(merge < loop_end for merge in self.prescan.push_exc_to_finally_merge):
+        merges = self.prescan.push_exc_to_finally_merge
+        # No tail: the merge is the loop end itself, the body breaks
+        # straight to it and the handler continues to the head.
+        break_jumps = [ins.offset for ins in self.instructions
+                       if "JUMP" in ins.opname
+                       and nop_body_start < ins.offset < loop_end
+                       == self._get_jump_target(ins)]
+        no_tail = loop_end in merges and break_jumps and all(
+            ins.opname in ("NOP", "CACHE", "NOT_TAKEN") or "JUMP" in ins.opname
+            for ins in self.instructions
+            if break_jumps[0] < ins.offset < loop_end) and not any(
+            ins.opname == "FOR_ITER" and ins.offset < nop_body_start
+            and isinstance(self._get_jump_target(ins), int)
+            and self._get_jump_target(ins) > loop_end
+            for ins in self.instructions)
+        if no_tail or any(merge < loop_end for merge in merges):
             # The handler is deferred at a merge inside the loop, before
             # the tail: the block closes at its closing back-edge and
             # post-loop code stays outside (#449).
