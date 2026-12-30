@@ -2,9 +2,11 @@
   "3.9": [
     {
       "issue": 449,
-      "reason": "nested while True loops separated only by a pass merge into one loop, losing the inner break",
+      "reason": "nested while True loops separated only by trivial ops (including an inner loop opening with a try) merge into one loop or render invalid syntax, losing the inner break",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_loops_are_not_one_loop"
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_loops_are_not_one_loop",
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_is_not_one_loop",
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
       ]
     }
   ],
@@ -26,6 +28,72 @@
       "reason": "the finally of a try whose body is a re-raising try is written as ordinary code after the statement",
       "tests": [
         "tests/test_nested_try_with_finally.py::TestNestedTryWithFinally::test_the_finally_belongs_to_the_outer_statement"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+      ]
+    }
+  ],
+  "3.11": [
+    {
+      "issue": 449,
+      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+      ]
+    }
+  ],
+  "3.12": [
+    {
+      "issue": 449,
+      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+      ]
+    }
+  ],
+  "3.13": [
+    {
+      "issue": 449,
+      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+      ]
+    }
+  ],
+  "3.14": [
+    {
+      "issue": 449,
+      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
+      ]
+    }
+  ],
+  "3.15": [
+    {
+      "issue": 449,
+      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
       ]
     }
   ]

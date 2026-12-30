@@ -204,6 +204,72 @@ class TestTryExits(unittest.TestCase):
                          "        stop = 1\n    out.append('end')\n    return out\n",
                          ([1, 2, 3, 4, 5], 0), ([1, 2, 3], 1))
 
+    def test_nested_while_true_opening_with_a_try_is_not_one_loop(self):
+        # The inner loop opens with a `try`, so its `try` NOP follows the
+        # outer head with only trivial ops between, and the inner loop
+        # NOP between them is not a registered head: the heads are two
+        # loops, not the twin heads of one `while True:` opening with a
+        # `try`, and merging them loses the inner `break`s (#444). The
+        # counter bounds the merged-loop output, which would otherwise
+        # pop for ever. Still wrong on 3.9 (#449).
+        self.assert_same("    out = []\n    m = 0\n    while True:\n        pass\n"
+                         "        while True:\n"
+                         "            try:\n"
+                         "                m += 1\n"
+                         "                if m > 10:\n"
+                         "                    return out\n"
+                         "                out.append(xs.pop())\n"
+                         "                if xs:\n"
+                         "                    break\n"
+                         "            except IndexError:\n"
+                         "                break\n"
+                         "        if stop:\n            break\n"
+                         "        stop = 1\n    out.append('end')\n    return out\n",
+                         ([1, 2, 3, 4], 0), ([1, 2, 3], 1), ([], 0))
+
+    def test_nested_while_true_opening_with_a_try_without_a_pass(self):
+        # Without the `pass`, the outer closing back-edge targets the
+        # inner loop NOP directly and the outer head is never
+        # registered, so the two loops still merge on 3.9-3.13 and the
+        # handler `continue` renders as a `break` (#449). 3.14-3.15 are
+        # correct. The counter bounds the merged-loop output.
+        self.assert_same("    out = []\n    m = 0\n    while True:\n"
+                         "        while True:\n"
+                         "            try:\n"
+                         "                m += 1\n"
+                         "                if m > 10:\n"
+                         "                    return out\n"
+                         "                out.append(xs.pop())\n"
+                         "                if xs:\n"
+                         "                    break\n"
+                         "            except IndexError:\n"
+                         "                continue\n"
+                         "        if stop:\n            break\n"
+                         "        stop = 1\n    out.append('end')\n    return out\n",
+                         ([1, 2, 3, 4], 0), ([1, 2, 3], 1), ([], 0))
+
+    def test_while_true_opening_with_a_try_inside_a_try(self):
+        # A `while True:` opening with a `try` nested in the `try` of an
+        # outer `while True:`: the code after the outer loop is emitted
+        # inside the outer `try` on 3.12-3.15, so the first pass returns
+        # instead of looping (#449). 3.9-3.11 are correct.
+        self.assert_same("    out = []\n    while True:\n"
+                         "        try:\n"
+                         "            while True:\n"
+                         "                try:\n"
+                         "                    out.append(xs.pop())\n"
+                         "                    if xs:\n"
+                         "                        break\n"
+                         "                except IndexError:\n"
+                         "                    break\n"
+                         "            if stop:\n"
+                         "                break\n"
+                         "            stop = 1\n"
+                         "        except IndexError:\n"
+                         "            break\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1, 2, 3, 4], 0), ([1, 2, 3], 1), ([], 0))
+
     def _nested_finally(self, clause, handlers=""):
         return ("    try:\n        if stop == 1:\n            raise ValueError\n        if stop == 2:\n            raise KeyError\n"
                 "    except ValueError:\n" + clause + handlers +

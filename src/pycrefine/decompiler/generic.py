@@ -4970,7 +4970,11 @@ class DecompilerGeneric(DecompilerBase):
         trivial ops lies between them and no third head does (that would be
         an enclosing loop of its own). Trivial ops alone also separate the
         heads of distinct nested loops (`while True: pass` opening a
-        `while True:`), which must not merge (#444).
+        `while True:`), which must not merge (#444); and when the inner of
+        those loops itself opens with a `try`, its own loop NOP lies
+        between the outer head and its `try` NOP without being a
+        registered head, so any NOP strictly between the two heads also
+        means they are distinct loops, not the twin heads of one.
         """
         heads = self.prescan.while_header_targets
         if heads.get(target) != -1 or heads.get(inner_while) != -1:
@@ -4979,8 +4983,30 @@ class DecompilerGeneric(DecompilerBase):
             return False
         if any(target < head < inner_while for head in heads):
             return False
-        return all(ins.opname in _WHILE_TRIVIAL_OPS for ins in self.instructions
-                   if target <= ins.offset < inner_while)
+        if any(target < ins.offset < inner_while and ins.opname == "NOP"
+               for ins in self.instructions):
+            return False
+        if not all(ins.opname in _WHILE_TRIVIAL_OPS for ins in self.instructions
+                   if target <= ins.offset < inner_while):
+            return False
+        # Without even a `pass` between them, the outer loop's closing
+        # back-edge targets the inner loop's NOP, directly before its
+        # `try` NOP: adjacent heads with no NOP between. They are still
+        # two loops when each head has its own closing back-edge, the
+        # outer's after the inner's (the code between them is the outer
+        # body after the inner loop). The twin heads of one loop have
+        # only one closing edge; any other edge to the loop NOP is a
+        # handler `continue` or an early `continue` inside the body,
+        # before that closing edge.
+        closing = {target: [], inner_while: []}
+        for k, ins in enumerate(self.instructions):
+            if (self._is_backward_instruction(ins)
+                    and ins.offset not in self.prescan.inner_back_jumps
+                    and self._get_jump_target(ins) in closing
+                    and not self._is_handler_exit_back_jump(k)):
+                closing[self._get_jump_target(ins)].append(ins.offset)
+        return not (closing[target] and closing[inner_while]
+                    and max(closing[target]) > min(closing[inner_while]))
 
     def _is_loop_head_jump(self, ins: BytecodeInstruction, before: int) -> bool:
         """True if *ins* jumps back to the head of a loop that starts before *before* (a `continue`)."""
