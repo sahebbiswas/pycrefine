@@ -1241,6 +1241,126 @@ class TestTryExits(unittest.TestCase):
                          "    out.append('end')\n    return out\n",
                          ([], 0), ([5], 0))
 
+    def test_inner_try_exits_in_a_loop_inside_a_clause(self):
+        # The inner try's unwinding clean-up closed the enclosing
+        # clause, dedenting the code after the loop out of it (and
+        # out of the function) on 3.12-3.15 (#451); 3.9 still puts
+        # the inner clauses at the outer try's level (#449).
+        for clause in ("                break\n", "                continue\n",
+                       "                out.append('z')\n"):
+            self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                             "    except IndexError:\n        for x in xs:\n"
+                             "            try:\n                out.append(10 // x)\n"
+                             "            except ZeroDivisionError:\n" + clause +
+                             "        out.append('done')\n    return out\n",
+                             ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
+    def test_inner_try_break_in_a_while_inside_a_clause(self):
+        # 3.10/3.11 emit a second break after the loop (#449).
+        self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                         "    except IndexError:\n        while xs:\n"
+                         "            x = xs[0]\n            xs = xs[1:]\n"
+                         "            try:\n                out.append(10 // x)\n"
+                         "            except ZeroDivisionError:\n                break\n"
+                         "        out.append('done')\n    return out\n",
+                         ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
+    def test_inner_try_break_inside_a_clause_with_a_finally(self):
+        # 3.10/3.11 attach the inner clauses to the outer try (#449).
+        self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                         "    except IndexError:\n        for x in xs:\n"
+                         "            try:\n                out.append(10 // x)\n"
+                         "            except ZeroDivisionError:\n                break\n"
+                         "        out.append('done')\n"
+                         "    finally:\n        out.append('fin')\n    return out\n",
+                         ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
+    def test_inner_try_return_inside_a_clause(self):
+        # A return in the inner clause is lost, and the code after
+        # the inner try dedents out of the enclosing clause (#449).
+        self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                         "    except IndexError:\n        for x in xs:\n"
+                         "            try:\n                out.append(10 // x)\n"
+                         "            except ZeroDivisionError:\n                return out\n"
+                         "        out.append('done')\n    return out\n",
+                         ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
+    def test_guarded_outer_loop_with_an_inner_while_true(self):
+        # The guarded outer head was registered as a canonical
+        # while-True head, giving the inner loop the outer end and
+        # losing its break on 3.10-3.13 (#451).
+        self.assert_same("    n = 0\n    while n < 3:\n        while True:\n"
+                         "            n += 1\n            if n > 4:\n                return n\n"
+                         "            if n >= 2:\n                break\n    return n\n",
+                         ([], 0))
+
+    def test_post_loop_try_after_a_loop_try(self):
+        # The post-loop try body was taken as the loop-exit block and
+        # relocated past the loop's handlers, attaching its clause
+        # to the loop's try on 3.12/3.13 (#451).
+        for tail in ("", "        out.append('t')\n"):
+            self.assert_same("    out = []\n    n = 0\n    while n < 3:\n"
+                             "        n += 1\n        try:\n"
+                             "            out.append(xs[n - 1])\n"
+                             "        except IndexError:\n            continue\n" + tail +
+                             "    try:\n        out.append(xs[5])\n"
+                             "    except IndexError:\n        out.append('z')\n"
+                             "    return out\n",
+                             ([], 0), ([1, 2, 3], 0))
+
+    def test_guarded_outer_inner_try_break_with_a_tail(self):
+        # The inner handler break exits the guarded outer loop too,
+        # losing its remaining iterations (#449).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n"
+                         "        while True:\n            n += 1\n"
+                         "            try:\n                out.append(xs[n])\n"
+                         "            except IndexError:\n                break\n"
+                         "        out.append('o')\n    return out\n",
+                         ([1, 2], 0), ([], 0), ([1, 2, 3, 4], 0))
+
+    def test_while_true_try_then_a_post_loop_try(self):
+        # A while-True loop ending in try/except: continue, followed
+        # by a post-loop try, loses loop iterations (#449).
+        self.assert_same("    out = []\n    n = 0\n    while True:\n"
+                         "        n += 1\n        if n > 3:\n            break\n"
+                         "        try:\n            out.append(xs[n - 1])\n"
+                         "        except IndexError:\n            continue\n"
+                         "    try:\n        out.append(xs[5])\n"
+                         "    except IndexError:\n        out.append('z')\n"
+                         "    return out\n",
+                         ([1, 2, 3], 0), ([], 0))
+
+    def test_inner_try_break_last_in_a_clause(self):
+        # With no clause code after the loop, the inner handler
+        # break renders as pass and the return duplicates (#449).
+        self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                         "    except IndexError:\n        for x in xs:\n"
+                         "            try:\n                out.append(10 // x)\n"
+                         "            except ZeroDivisionError:\n                break\n"
+                         "    return out\n",
+                         ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
+    def test_inner_try_in_a_finally(self):
+        # A loop try inside a finally renders invalid syntax (#449).
+        self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                         "    except IndexError:\n        out.append('h')\n"
+                         "    finally:\n        for x in xs:\n"
+                         "            try:\n                out.append(10 // x)\n"
+                         "            except ZeroDivisionError:\n                break\n"
+                         "        out.append('findone')\n    return out\n",
+                         ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
+    def test_inner_except_finally_break_in_a_clause(self):
+        # An inner except/finally handler break inside a clause
+        # renders invalid syntax (#449).
+        self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
+                         "    except IndexError:\n        for x in xs:\n"
+                         "            try:\n                out.append(10 // x)\n"
+                         "            except ZeroDivisionError:\n                break\n"
+                         "            finally:\n                out.append('ifin')\n"
+                         "        out.append('done')\n    return out\n",
+                         ([1, 0, 2], 5), ([1, 2], 0), ([], 0))
+
     def _nested_finally(self, clause, handlers=""):
         return ("    try:\n        if stop == 1:\n            raise ValueError\n        if stop == 2:\n            raise KeyError\n"
                 "    except ValueError:\n" + clause + handlers +

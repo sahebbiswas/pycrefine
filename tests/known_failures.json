@@ -94,6 +94,49 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_conditional_break_in_first_finally"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try in a loop inside an except clause puts its clauses at the outer try's level, rendering invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_exits_in_a_loop_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try break in a while loop inside an except clause, or inside a clause of a try with a finally, emits a second break or attaches the inner clauses to the outer try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_in_a_while_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_inside_a_clause_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
     }
   ],
   "3.10": [
@@ -179,6 +222,35 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_first_handler_has_a_nested_try"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try break in a while loop inside an except clause, or inside a clause of a try with a finally, emits a second break or attaches the inner clauses to the outer try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_in_a_while_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_inside_a_clause_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
     }
   ],
   "3.11": [
@@ -250,6 +322,28 @@
       "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_first_handler_has_a_nested_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try break in a while loop inside an except clause, or inside a clause of a try with a finally, emits a second break or attaches the inner clauses to the outer try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_in_a_while_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_inside_a_clause_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
       ]
     }
   ],
@@ -344,6 +438,48 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a while True loop ending in try/except continue followed by a post-loop try loses iterations",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_try_then_a_post_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
     }
   ],
   "3.13": [
@@ -429,6 +565,48 @@
       "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a while True loop ending in try/except continue followed by a post-loop try loses iterations",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_try_then_a_post_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
       ]
     }
   ],
@@ -524,6 +702,34 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
     }
   ],
   "3.15": [
@@ -617,6 +823,34 @@
       "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
       ]
     }
   ]

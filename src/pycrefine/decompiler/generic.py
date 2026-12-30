@@ -3894,8 +3894,12 @@ class DecompilerGeneric(DecompilerBase):
         for _k, _ins, target in self._closing_back_edges():
             canonical = self._canonical_loop_nop(target)
             if canonical != target:
-                self.prescan.while_header_targets.setdefault(canonical, -1)
-                self.prescan.while_true_loop_nops.add(canonical)
+                # A guarded outer loop's head is not a while-True head:
+                # registering it redirects the inner loop's end to the
+                # outer loop's (#451).
+                if self.prescan.while_header_targets.get(canonical, -1) == -1:
+                    self.prescan.while_header_targets.setdefault(canonical, -1)
+                    self.prescan.while_true_loop_nops.add(canonical)
         self.prescan.loop_ends = {}
 
     def _find_while_guard(self, jb, body_start: int, head_is_nop: bool, head_is_for: bool, exit_block) -> int:
@@ -4131,7 +4135,11 @@ class DecompilerGeneric(DecompilerBase):
                     # the try and orphans its clauses (#451).  On
                     # 3.10 there is no exception table, but the
                     # block then holds the try's SETUP_FINALLY.
-                    if any(not e.lasti and e.target == instrs[after].offset
+                    if any(not e.lasti and e.start in block
+                           and not any(o.target == e.target and o.start < t
+                                       for o in entries)
+                           for e in entries) or any(
+                           not e.lasti and e.target == instrs[after].offset
                            and any(e.start <= o <= e.end for o in block)
                            for e in entries) or any(
                             instrs[by_offset[o]].opname.startswith("SETUP_")
@@ -4219,10 +4227,18 @@ class DecompilerGeneric(DecompilerBase):
         if block is None:
             return None
         after_block = by_offset[block[-1]] + 1
-        if (after_block + 1 >= len(instrs) or instrs[after_block].opname != "PUSH_EXC_INFO"
-                or instrs[after_block + 1].opname == "WITH_EXCEPT_START"):   # (a `with` exit handler, not an `except`)
-            return None
         entries = self._exception_entries() or []
+        # A post-loop try whose body starts inside the candidate block
+        # is not the loop exit: relocating the block attaches its
+        # clauses to the loop's try (#451). An enclosing try, whose
+        # entry starts before the block, remains allowed.
+        if (after_block + 1 >= len(instrs) or instrs[after_block].opname != "PUSH_EXC_INFO"
+                or instrs[after_block + 1].opname == "WITH_EXCEPT_START"   # (a `with` exit handler, not an `except`)
+                or any(not e.lasti and e.start in block
+                       and not any(o.target == e.target and o.start < target
+                                   for o in entries)
+                       for e in entries)):
+            return None
         handler_idx = after_block
         if entries and not any(e.target == instrs[after_block].offset
                                and e.start > guard_offset for e in entries):
@@ -8357,7 +8373,10 @@ class DecompilerGeneric(DecompilerBase):
         lies inside an except clause with a later clause after it: the clause must stay open for the code that follows
         the inner statement, and the later clause is written after that.
 
-        (In the last clause the code after the outer statement is shared, so closing there is right.)
+        (In the last clause the code after the outer statement is shared, so closing there is right --
+        unless clause code follows the inner statement, which the covering entry's range then
+        extends over: closing would dedent that code out of the clause, and out of the
+        function when a loop block then closes too (#451).)
         """
         k = self.pc - 1
         instrs = self.instructions
@@ -8370,6 +8389,8 @@ class DecompilerGeneric(DecompilerBase):
         if not covering:
             return False
         outer_cleanup = min(covering, key=lambda e: e.end - e.start).target
+        if any(e.end > own + 6 for e in covering):
+            return True
         # (a later clause is a typed one, which tests the exception, or a bare `except:`)
         later = [ins.offset for ins in instrs if ins.opname == "CHECK_EXC_MATCH" and ins.offset > own]
         later += [off for off in self.prescan.bare_clause_entries if off > own]
