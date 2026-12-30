@@ -248,6 +248,56 @@ class TestTryExits(unittest.TestCase):
                          "        stop = 1\n    out.append('end')\n    return out\n",
                          ([1, 2, 3, 4], 0), ([1, 2, 3], 1), ([], 0))
 
+    def test_pass_before_a_try_in_a_while_true_with_a_tail(self):
+        # The leading `pass` NOP registers as a second head, so the
+        # handler `continue` is misread as a threaded `break` (3.10/3.11)
+        # or the tail after the try is swallowed by it (3.12-3.15) (#449).
+        # 3.9 is correct.
+        self.assert_same("    out = []\n    while True:\n        pass\n"
+                         "        try:\n"
+                         "            out.append(xs.pop())\n"
+                         "            if xs:\n"
+                         "                break\n"
+                         "        except IndexError:\n"
+                         "            xs.extend([7, 8])\n"
+                         "            continue\n"
+                         "        out.append('t')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([1, 2, 3, 4], 0))
+
+    def test_statement_after_a_try_in_a_while_true(self):
+        # A statement after the try, before the closing back-edge: on
+        # 3.14/3.15 the tail and the code after the loop are emitted
+        # inside the try, so the `break` skips both (#449). 3.9-3.13
+        # are correct.
+        self.assert_same("    out = []\n    while True:\n"
+                         "        try:\n"
+                         "            out.append(xs.pop())\n"
+                         "            if xs:\n"
+                         "                break\n"
+                         "        except IndexError:\n"
+                         "            continue\n"
+                         "        out.append('tail')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1, 2, 3], 0), ([1, 2], 0))
+
+    def test_retry_loop_conditional_break_before_the_raising_statement(self):
+        # The try's sole loop exit is a conditional `break` before the
+        # raising statement, handler `continue`, with a tail after the
+        # try: extending the while block to the handler jump loses the
+        # break on 3.12/3.13. 3.9 is wrong before this change (#449).
+        self.assert_same("    out = []\n    m = 0\n    while True:\n"
+                         "        try:\n"
+                         "            m += 1\n"
+                         "            if m > 5:\n"
+                         "                break\n"
+                         "            out.append(xs.pop())\n"
+                         "        except IndexError:\n"
+                         "            continue\n"
+                         "        out.append('tail')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1, 2, 3], 0), ([], 0))
+
     def test_while_true_opening_with_a_try_inside_a_try(self):
         # A `while True:` opening with a `try` nested in the `try` of an
         # outer `while True:`: the code after the outer loop is emitted

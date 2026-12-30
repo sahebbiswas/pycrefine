@@ -8,6 +8,13 @@
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_is_not_one_loop",
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a retry loop whose conditional break precedes the raising statement, handler continue and a tail after the try, loses the break or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_conditional_break_before_the_raising_statement"
+      ]
     }
   ],
   "3.10": [
@@ -36,6 +43,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+      ]
     }
   ],
   "3.11": [
@@ -44,6 +58,13 @@
       "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
       ]
     }
   ],
@@ -61,6 +82,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+      ]
     }
   ],
   "3.13": [
@@ -77,6 +105,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+      ]
     }
   ],
   "3.14": [
@@ -86,6 +121,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_in_a_while_true"
+      ]
     }
   ],
   "3.15": [
@@ -94,6 +143,20 @@
       "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_in_a_while_true"
       ]
     }
   ]

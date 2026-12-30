@@ -9536,6 +9536,43 @@ class DecompilerGeneric(DecompilerBase):
     def _op_no_op(self, instr: BytecodeInstruction):
         pass
 
+    def _while_true_block_end(self, nop_body_start: int) -> int:
+        """Offset where a `while True:` block headed at *nop_body_start* ends."""
+        loop_end = self._loop_end_after(nop_body_start)
+        if self._supports("cold_handlers") and not self._supports("inverted_loop_guards"):
+            # Cold handlers sit past the code after the loop: when the
+            # furthest jump back to this head is a handler `continue`,
+            # the while block must stay open until it, or the try body
+            # (whose block ends at the handler) swallows the tail and
+            # post-loop code (#444). An enclosing `for` is the #444
+            # shape itself, where the shorter end is load-bearing.
+            back = [ins for ins in self.instructions
+                    if self._is_backward_instruction(ins)
+                    and self._get_jump_target(ins) == nop_body_start]
+            enclosing_for = any(
+                ins.opname == "FOR_ITER" and ins.offset < nop_body_start
+                and isinstance(self._get_jump_target(ins), int)
+                and self._get_jump_target(ins) > loop_end
+                for ins in self.instructions)
+            # A conditional `break` with more try-body code after it
+            # (the retry-loop shape) renders through the shorter end;
+            # extending it loses that break. The tail shape's break
+            # is the try body's last jump, landing on the merge NOP.
+            mid_break = any(
+                nop_body_start < ins.offset < loop_end
+                and not self._is_backward_instruction(ins)
+                and isinstance(self._get_jump_target(ins), int)
+                and self._get_jump_target(ins) >= loop_end
+                and k + 1 < len(self.instructions)
+                and self.instructions[k + 1].opname not in ("NOP", "POP_TOP")
+                and not self.instructions[k + 1].opname.startswith("JUMP")
+                for k, ins in enumerate(self.instructions))
+            if back and not enclosing_for and not mid_break and \
+                    max(back, key=lambda ins: ins.offset).offset in \
+                    self.prescan.exc_handler_continue_offsets:
+                loop_end = max(loop_end, max(ins.offset for ins in back) + 2)
+        return loop_end
+
     def _op_nop(self, instr: BytecodeInstruction):
         opname = instr.opname
         # NOP in CPython 3.11+ serves several roles:
@@ -9651,7 +9688,7 @@ class DecompilerGeneric(DecompilerBase):
             # The loop ends just past its closing back-edge. A handler
             # `continue` in the cold handler table jumps back too, but it is
             # not the closing edge unless it is the only one (#444).
-            loop_end = self._loop_end_after(nop_body_start)
+            loop_end = self._while_true_block_end(nop_body_start)
             self.blocks.append((loop_end, "while"))
             _wte = self.prescan.while_true_ends
             _wte.add(loop_end)
