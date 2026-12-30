@@ -1086,13 +1086,93 @@ class TestTryExits(unittest.TestCase):
                          ([], 0), ([9], 0))
 
     def test_return_through_a_finally_copy_handler_breaks(self):
-        # The handler-break form loses the finally body (#449).
+        # The handler-break form lost the finally body on 3.12-3.15:
+        # the exit-only finally merge stayed in the except-only set,
+        # so the finally body was skipped (#449, #451).
         self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
                          "        try:\n            return xs[n - 1]\n"
                          "        except IndexError:\n            break\n"
                          "        finally:\n            out.append('f')\n            out.append('g')\n"
                          "    out.append('end')\n    return out\n",
                          ([], 0), ([9], 0))
+        self.assert_same("    out = []\n    while xs:\n"
+                         "        try:\n            return out\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('f')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([1], 0), ([], 0))
+
+    def test_conditional_break_before_a_try_returning_through_finally(self):
+        # The break guard's fall-through is the try entry, so the
+        # protected body itself was taken for the loop-exit block:
+        # invalid syntax on 3.10/3.11, and the break rendered as
+        # pass/else on 3.12-3.15 (#451).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        if n == stop:\n            break\n"
+                         "        try:\n            return xs[n - 1]\n"
+                         "        except IndexError:\n            continue\n"
+                         "        finally:\n            out.append('f')\n            out.append('g')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0), ([9], 1), ([], 1))
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        if n == stop:\n            break\n"
+                         "        out.append('pre')\n"
+                         "        try:\n            return xs[n - 1]\n"
+                         "        except IndexError:\n            continue\n"
+                         "        finally:\n            out.append('f')\n            out.append('g')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0), ([9], 1))
+
+    def test_sequential_trys_sharing_a_loop_exit(self):
+        # Two sequential try/except/finally statements whose handlers
+        # both break to the same loop exit, the second returning
+        # through its finally copy: the while renders as an if and
+        # the breaks as pass on 3.11-3.15 (#449).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            out.append(xs[n - 1])\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('f1')\n"
+                         "        try:\n            return out\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('f2')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0))
+
+    def test_sequential_trys_first_handler_has_a_nested_try(self):
+        # The first handler's nested try emits a PUSH_EXC_INFO before
+        # its break jump; bounding the shared-merge scan there missed
+        # the sharing and rendered the second finally on the first
+        # handler's exit (3.12-3.15, #451).  3.10/3.11 already
+        # rendered the sequential shape wrong (#449).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            out.append(xs[n - 1])\n"
+                         "        except IndexError:\n"
+                         "            try:\n                out.append('nh')\n"
+                         "            except ValueError:\n                out.append('nv')\n"
+                         "            break\n"
+                         "        finally:\n            out.append('f1')\n"
+                         "        try:\n            return xs[n - 1]\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('f2')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0))
+
+    def test_sequential_trys_conditional_break_in_first_finally(self):
+        # The conditional break in the first finally reaches the
+        # shared merge through its finally-copy wrapper jump, not
+        # its handler clause: counting that jump as sharing
+        # suppressed the second finally on 3.12-3.15 (#451).  3.9
+        # renders a duplicated finally inside the break (#449).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            out.append(xs[n - 1])\n"
+                         "        except IndexError:\n            out.append('h1')\n"
+                         "        finally:\n            out.append('f1')\n"
+                         "            if n == stop:\n                break\n"
+                         "        try:\n            return xs[n - 1]\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('f2')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0), ([9], 1), ([], 1))
 
     def test_empty_finally_handler_continue_with_a_tail(self):
         # An empty finally with a handler continue and a tail after

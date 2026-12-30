@@ -4124,6 +4124,19 @@ class DecompilerGeneric(DecompilerBase):
                 after = by_offset[block[-1]] + 1 if block else len(instrs)
                 if block is not None and after < len(instrs) and instrs[after].opname == "PUSH_EXC_INFO":
                     entries = self._exception_entries() or []
+                    # A branch into the protected body itself (a
+                    # conditional `break` before the try, whose
+                    # fall-through is the try entry) is not the
+                    # loop exit: relocating that block suppresses
+                    # the try and orphans its clauses (#451).  On
+                    # 3.10 there is no exception table, but the
+                    # block then holds the try's SETUP_FINALLY.
+                    if any(not e.lasti and e.target == instrs[after].offset
+                           and any(e.start <= o <= e.end for o in block)
+                           for e in entries) or any(
+                            instrs[by_offset[o]].opname.startswith("SETUP_")
+                            for o in block if o in by_offset):
+                        continue
                     body_leaves = any(
                         ins.offset < x.offset < jb.offset
                         and (x.opname.startswith("RETURN_")
@@ -6011,6 +6024,32 @@ class DecompilerGeneric(DecompilerBase):
             return wrappers[0]
         return min((w for w in self.prescan.suppress_push_exc_offsets if w > after), default=None)
 
+    def _merge_shared_with_other_handler(self, merge_off: int, targets: list) -> bool:
+        """Whether a handler other than *targets* also jumps to *merge_off* (sequential trys sharing a loop exit)."""
+        instrs = self.instructions
+        handlers = sorted({handler for group in
+                           self.prescan.push_exc_to_finally_merge.values()
+                           for handler in group})
+        for handler in handlers:
+            if handler in targets:
+                continue
+            # Bound by the next known handler, not the next
+            # PUSH_EXC_INFO: a nested try/with inside this handler
+            # emits one before the handler's own break jump, and
+            # truncating there misses the shared merge (#451).
+            end = next((other for other in handlers if other > handler),
+                       instrs[-1].offset + 2)
+            # A finally-copy wrapper jump to the merge is not the
+            # handler clause leaving for it: a conditional break in
+            # the first try's finally reaches the merge that way,
+            # and counting it suppresses the second finally (#451).
+            if any(handler < ins.offset < end and "JUMP" in ins.opname
+                   and ins.offset not in self.prescan.wrapper_body_suppress
+                   and self._get_jump_target(ins) == merge_off
+                   for ins in instrs):
+                return True
+        return False
+
     def _render_finally_bodies(self):
         """Pre-render each inline `finally` body and hide its instructions; it is written at the merge label."""
         instrs = self.instructions
@@ -6018,7 +6057,19 @@ class DecompilerGeneric(DecompilerBase):
         _exc_entries = self._exception_entries() or []
         # ── Find and suppress finally body instructions
         for merge_off, targets in self.prescan.push_exc_to_finally_merge.items():
-            if merge_off in self.prescan.except_only_merge_offsets:
+            # An exit-only finally merge can also sit in the
+            # except-only set (its own breaking handler's jump
+            # targets it): its finally body still renders, from
+            # the wrapper copy below, without stripping the
+            # except-only classification other paths rely on.
+            # When another try's handler also jumps to the same
+            # offset (sequential trys sharing the loop exit), the
+            # merge is shared and rendering this finally there
+            # breaks the earlier try's exit, so leave that shape
+            # as it was (#449, #451).
+            if merge_off in self.prescan.except_only_merge_offsets and (
+                    merge_off not in self.prescan.exit_only_finally
+                    or self._merge_shared_with_other_handler(merge_off, targets)):
                 continue
             # This try's finally handler is the first re-raise wrapper after its except
             # handlers (3.11+ lays them out in that order).
@@ -10724,6 +10775,16 @@ class DecompilerGeneric(DecompilerBase):
 
     def _forward_jump(self, instr: BytecodeInstruction, jump_target: int) -> None:
         """A forward jump: a `break` when it lands past the end of the innermost loop, else the `else:` that follows an `if`."""
+        # A `break` to the loop-exit block the compiler laid out
+        # before the handlers lands inside the while block's range
+        # (which ends where the handlers do), so the end check
+        # below misses it and the `if` inverts to pass/else (#451).
+        if (instr.offset not in self.prescan.exc_handler_jump_offsets
+                and any(b_type in ("while", "for") for _b_off, b_type in self.blocks)
+                and jump_target in {block[0] for block in
+                                    self.prescan.relocated_exits.values() if block}):
+            self._append_reconstructed("break")
+            return
         matched_while = False
         matched_b_type = None
         for b_off, b_type in reversed(self.blocks):

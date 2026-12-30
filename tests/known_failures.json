@@ -87,6 +87,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a conditional break in the first finally of sequential trys sharing a loop exit duplicates the finally inside the break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_conditional_break_in_first_finally"
+      ]
     }
   ],
   "3.10": [
@@ -165,6 +172,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_empty_finally_in_a_for_inside_a_try"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_first_handler_has_a_nested_try"
+      ]
     }
   ],
   "3.11": [
@@ -222,6 +236,20 @@
       "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_first_handler_has_a_nested_try"
       ]
     }
   ],
@@ -305,16 +333,16 @@
     },
     {
       "issue": 449,
-      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
       ]
     }
   ],
@@ -391,16 +419,16 @@
     },
     {
       "issue": 449,
-      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
       ]
     }
   ],
@@ -485,16 +513,16 @@
     },
     {
       "issue": 449,
-      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
       ]
     }
   ],
@@ -579,16 +607,16 @@
     },
     {
       "issue": 449,
-      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
       ]
     }
   ]
