@@ -4965,10 +4965,15 @@ class DecompilerGeneric(DecompilerBase):
 
         A `while True:` whose body opens with a `try` is recorded under both
         NOPs: the closing back-edge targets the `try` NOP, a handler
-        `continue` targets the loop NOP just before it. The heads are
-        equivalent only when the later head is that `try` NOP, nothing but
-        trivial ops lies between them and no third head does (that would be
-        an enclosing loop of its own). Trivial ops alone also separate the
+        `continue` targets the loop NOP just before it. One loop can also
+        be recorded under its NOP and its first body instruction (a
+        statement before the `try`: the closing back-edge targets the body
+        instruction, a handler `continue` the NOP). The heads are
+        equivalent only when the later head is that `try` NOP or a non-NOP
+        body instruction, nothing but trivial ops lies between them and no
+        third head does (that would be an enclosing loop of its own; a
+        nested loop's own NOP would lie between the heads, below).
+        Trivial ops alone also separate the
         heads of distinct nested loops (`while True: pass` opening a
         `while True:`), which must not merge (#444); and when the inner of
         those loops itself opens with a `try`, its own loop NOP lies
@@ -4979,7 +4984,9 @@ class DecompilerGeneric(DecompilerBase):
         heads = self.prescan.while_header_targets
         if heads.get(target) != -1 or heads.get(inner_while) != -1:
             return False
-        if inner_while not in self.prescan.try_nop_offsets:
+        inner_ins = next((ins for ins in self.instructions if ins.offset == inner_while), None)
+        if inner_ins is None or (inner_ins.opname == "NOP"
+                                 and inner_while not in self.prescan.try_nop_offsets):
             return False
         if any(target < head < inner_while for head in heads):
             return False
@@ -5160,7 +5167,10 @@ class DecompilerGeneric(DecompilerBase):
         # code after the try in the body is a different shape.
         inner_while = None
         for bs in self.prescan.while_header_targets:
-            if bs < body_first < self._loop_end_after(bs) and (inner_while is None or bs > inner_while):
+            # A long `for` body registers its FOR_ITER's EXTENDED_ARG prefix
+            # as a head; that is the enclosing `for`, not a `while` (#444).
+            if not self._is_for_head(bs) and bs < body_first < self._loop_end_after(bs) \
+                    and (inner_while is None or bs > inner_while):
                 inner_while = bs
         if inner_while is not None:
             guard = self.prescan.while_header_targets[inner_while]
@@ -5178,7 +5188,8 @@ class DecompilerGeneric(DecompilerBase):
                     for ins in self.instructions if body_end <= ins.offset < loop_exit):
                 return loop_exit
         if merge is None and rejoin is not None and any(
-                bs < body_first < self._loop_end_after(bs) and rejoin < self._loop_end_after(bs)
+                not self._is_for_head(bs) and bs < body_first < self._loop_end_after(bs)
+                and rejoin < self._loop_end_after(bs)
                 for bs in self.prescan.while_header_targets):
             return rejoin   # (a `while` body: there is no FOR_ITER to bound it)
         return merge
@@ -9558,14 +9569,46 @@ class DecompilerGeneric(DecompilerBase):
             # (the retry-loop shape) renders through the shorter end;
             # extending it loses that break. The tail shape's break
             # is the try body's last jump, landing on the merge NOP.
+            # Only an actual jump counts: `_get_jump_target` returns an
+            # integer operand for non-jumps too, so a comparison or a
+            # large constant inside the try would otherwise read as an
+            # exit target and block the extension (#444). A `pass` after
+            # the break-if puts a NOP next, as the tail shape's merge
+            # does; there the fall-through is still inside the protected
+            # try body, while the tail shape's fall-through is the code
+            # after the try, outside that try's protected range. The
+            # range must be the loop's own try (an enclosing try also
+            # covers the tail shape's merge NOP), and the raising
+            # statement must not sit in a further nested try (that shape
+            # renders through the extension, not the shorter end).
+            entries = self._exception_entries() or []
+            # Handlers whose clause continues this loop: the protected
+            # range must belong to one of those tries, not an enclosing
+            # try whose range also covers the merge NOP.
+            continue_handlers = set()
+            for ins in back:
+                if ins.offset in self.prescan.exc_handler_continue_offsets:
+                    handler = max((x.offset for x in self.instructions
+                                   if x.opname == "PUSH_EXC_INFO" and x.offset < ins.offset),
+                                  default=None)
+                    if handler is not None:
+                        continue_handlers.add(handler)
             mid_break = any(
                 nop_body_start < ins.offset < loop_end
+                and "JUMP" in ins.opname
                 and not self._is_backward_instruction(ins)
                 and isinstance(self._get_jump_target(ins), int)
                 and self._get_jump_target(ins) >= loop_end
                 and k + 1 < len(self.instructions)
-                and self.instructions[k + 1].opname not in ("NOP", "POP_TOP")
                 and not self.instructions[k + 1].opname.startswith("JUMP")
+                and (self.instructions[k + 1].opname not in ("NOP", "POP_TOP")
+                     or (any(e.start <= self.instructions[k + 1].offset < e.end
+                             and not e.lasti and e.target in continue_handlers
+                             for e in entries)
+                         and not any(self.instructions[k + 1].offset < e.start < loop_end
+                                     and e.end <= loop_end and not e.lasti
+                                     and e.target not in continue_handlers
+                                     for e in entries)))
                 for k, ins in enumerate(self.instructions))
             if back and not enclosing_for and not mid_break and \
                     max(back, key=lambda ins: ins.offset).offset in \
