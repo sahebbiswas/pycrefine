@@ -26,6 +26,8 @@ SHARED_WITH_HANDLER_SECTION = (
     "handlers_in_clauses",
     "bare_clause_entries",
     "while_header_targets",
+    "while_true_loop_nops",
+    "duplicate_while_ends",
     "while_body_offsets",
     "dup_guard_exits",
     "with_exit_suppress_offsets",

@@ -438,8 +438,45 @@ class Decompiler39(DecompilerGeneric):
         # The RERAISE that ends the copy closes the block (and is skipped as usual).
         self.blocks.append((end, "finally_body"))
 
+    def _prescan_while_loops(self) -> None:
+        super()._prescan_while_loops()
+        # Nested `while True:` loops with nothing between them share one
+        # head offset on 3.9 (no NOPs, a `pass` vanishes): two closing
+        # back-edges to the head, with a forward `break` landing between
+        # them, are two loops headed there (#449).
+        self.prescan.duplicate_while_ends = {}
+        for head, guard in list(self.prescan.while_header_targets.items()):
+            if guard != -1:
+                continue
+            backs = [ins for k, ins in enumerate(self.instructions)
+                     if ins.opname in ("JUMP_ABSOLUTE", "JUMP_BACKWARD")
+                     and self._get_jump_target(ins) == head
+                     and not self._is_handler_exit_back_jump(k)
+                     and not self._pop_except_before_finally_copy(k)
+                     and (ins.is_jump_target or k == 0 or self.instructions[k - 1].opname
+                          not in ("RERAISE", "RETURN_VALUE", "RETURN_CONST"))]
+            if len(backs) < 2:
+                continue
+            landings = [self._get_jump_target(ins) for ins in self.instructions
+                        if ins.opname in ("JUMP_FORWARD", "JUMP_ABSOLUTE")
+                        and ins.offset < backs[0].offset < self._get_jump_target(ins) <= backs[-1].offset]
+            if not landings:
+                continue
+            self.prescan.duplicate_while_ends[head] = [backs[-1].offset + 2, min(landings)]
+            for back in backs[:-1]:
+                self.prescan.inner_back_jumps.pop(back.offset, None)
+            self.prescan.loop_ends = {}
+
     def _open_while_true_39(self, instr: BytecodeInstruction) -> None:
         """If *instr* is the first instruction of a `while True:` body, open the loop."""
+        ends = self.prescan.duplicate_while_ends.get(instr.offset)
+        if ends:
+            for end in ends:
+                self._append_reconstructed("while True:")
+                self.indent_level += 1
+                self.blocks.append((end, "while"))
+                self.prescan.while_true_ends.add(end)
+            return
         # while-True header: if this instruction is the body_start of a while-True
         # loop (sentinel guard_offset == -1), emit 'while True:' once and push a
         # while block covering the loop back-edge.
@@ -809,7 +846,8 @@ class Decompiler39(DecompilerGeneric):
                 _while_end = next(
                     (b[0] for b in reversed(self.blocks) if b[1] == "while"), -1
                 )
-                if nxt_target > instr.offset and nxt_target == _while_end:
+                if nxt_target > instr.offset and nxt_target in (
+                        _while_end, self._while_else_end(_while_end)):
                     # Emit break while still inside the try body
                     self._append_reconstructed("break")
                     # Advance past the JUMP_ABSOLUTE
@@ -960,6 +998,14 @@ class Decompiler39(DecompilerGeneric):
     #   (b) a forward jump at end of except/if body — treat as JUMP_FORWARD
     #   (c) break: forward jump to while-end from inside a try: block
 
+    def _is_unreachable_else_continue_39(self, instr: BytecodeInstruction) -> bool:
+        """The unreachable `else: continue` a threaded guard jumps past (#449)."""
+        if instr.is_jump_target:
+            return False
+        prev = next((ins for ins in reversed(self.instructions)
+                     if ins.offset < instr.offset), None)
+        return prev is not None and prev.opname in ("JUMP_FORWARD", "RERAISE")
+
     def _op_jump_absolute_39(self, instr: BytecodeInstruction) -> None:
         """JUMP_ABSOLUTE: a backward jump (the loop), or the forward jump that ends a branch or leaves a loop."""
         jump_target = self._get_jump_target(instr)
@@ -973,6 +1019,8 @@ class Decompiler39(DecompilerGeneric):
             # These are CPython 3.9's implicit for-loop back-edges — not user
             # `continue` statements — and emitting them causes `continue` to
             # appear outside the `try` block, producing SyntaxError.
+            if self._is_unreachable_else_continue_39(instr):
+                return
             body_start = jump_target
             body_instr = next(
                 (ins for ins in self.instructions if ins.offset == body_start), None
@@ -1002,7 +1050,7 @@ class Decompiler39(DecompilerGeneric):
             # via POP_BLOCK, but the jump is semantically a break not an else:
             _is_break = False
             for _b_off, _b_type in reversed(self.blocks):
-                if _b_type == "while" and jump_target == _b_off:
+                if _b_type == "while" and jump_target in (_b_off, self._while_else_end(_b_off)):
                     _is_break = True
                     break
                 if _b_type == "while":

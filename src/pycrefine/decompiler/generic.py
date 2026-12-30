@@ -3849,6 +3849,44 @@ class DecompilerGeneric(DecompilerBase):
                 if (body_instr and body_instr.is_jump_target
                         and body_instr.opname not in _TRY_LOOP_HEADS):
                     self.prescan.while_header_targets[body_start] = -1
+        self._register_canonical_loop_nops()
+
+    def _canonical_loop_nop(self, target: int) -> int:
+        """The loop NOP just before a `while True:` body start, or the start itself (3.10-3.13)."""
+        prev = None
+        for ins in self.instructions:
+            if ins.offset >= target:
+                break
+            prev = ins
+        return prev.offset if prev is not None and prev.opname == "NOP" else target
+
+    def _closing_back_edges(self) -> List[Tuple[int, BytecodeInstruction, int]]:
+        """(index, jump, target) of each `while True:` closing back-edge."""
+        return [(k, ins, self._get_jump_target(ins))
+                for k, ins in enumerate(self.instructions)
+                if (self._is_backward_instruction(ins) or self._is_conditional_back_jump(ins))
+                and ins.offset not in self.prescan.inner_back_jumps
+                and not self._is_handler_exit_back_jump(k)
+                and self.prescan.while_header_targets.get(self._get_jump_target(ins)) == -1]
+
+    def _register_canonical_loop_nops(self) -> None:
+        """
+        3.10-3.13: a `while True:` is headed by a loop NOP, but its closing
+        back-edge targets the instruction after it. When that instruction
+        is the next loop's NOP (nested loops with nothing between) or a
+        `pass`, the outer loop is recorded under the inner head and the
+        two loops merge. Record the loop NOP itself as the head as well,
+        so each loop keeps its own (#449).
+        """
+        self.prescan.while_true_loop_nops = set()
+        if self._supports("loop_head_condition"):
+            return
+        for _k, _ins, target in self._closing_back_edges():
+            canonical = self._canonical_loop_nop(target)
+            if canonical != target:
+                self.prescan.while_header_targets.setdefault(canonical, -1)
+                self.prescan.while_true_loop_nops.add(canonical)
+        self.prescan.loop_ends = {}
 
     def _find_while_guard(self, jb, body_start: int, head_is_nop: bool, head_is_for: bool, exit_block) -> int:
         """The offset of the conditional jump that guards the loop whose back-edge is *jb*, or -1 when it has none."""
@@ -3940,12 +3978,19 @@ class DecompilerGeneric(DecompilerBase):
         # 3.12/3.13 copy the loop condition to the bottom of the body.
         # Suppress exactly that copy's exit jumps, never body-level ifs.
         after_loop = self.instructions[jb_idx + 1].offset
+        before_handlers = (self._exit_block_before_handlers(guard_offset)
+                           if exit_block is not None or self._supports("inverted_loop_guards")
+                           else None)
         if exit_block is None:
-            before_handlers = self._exit_block_before_handlers(guard_offset)
             # The guard exit immediately after the closing back-edge is the
             # ordinary code after the loop, not a relocated return (#444).
             if before_handlers is not None and before_handlers[0] != after_loop:
                 exit_block, after_loop = before_handlers[:2], before_handlers[2]
+        elif before_handlers is not None and before_handlers[0] == exit_block[0]:
+            # The back-edge ends a handler clause, not the handlers: the
+            # relocated exit is written where the handlers end, past any
+            # clause that follows the continuing one (#449).
+            after_loop = before_handlers[2]
         if exit_block is not None:
             # The `return` the guard jumps to sits inside the loop's range; it is the
             # code after the loop, so emit it there rather than in the try body.
@@ -4010,7 +4055,7 @@ class DecompilerGeneric(DecompilerBase):
         """
         instrs = self.instructions
         jb = instrs[idx]
-        if not self._supports("inverted_loop_guards") or not self._is_handler_exit_back_jump(idx):
+        if not self._is_handler_exit_back_jump(idx):
             return None
         head = self._get_jump_target(jb)
         by_offset = {ins.offset: n for n, ins in enumerate(instrs)}
@@ -4018,11 +4063,33 @@ class DecompilerGeneric(DecompilerBase):
             if head <= ins.offset < jb.offset and ins.opname.startswith("POP_JUMP") and "_IF_" in ins.opname:
                 t = self._get_jump_target(ins)
                 block = self._return_block_at(t) if isinstance(t, int) and head < t < jb.offset else None
+                if block is None and isinstance(t, int) and head < t < jb.offset:
+                    # The code after the loop, ending in a `return`, laid
+                    # out before the handlers (#449).
+                    pei = next((x.offset for x in instrs
+                                if t < x.offset < jb.offset
+                                and x.opname == "PUSH_EXC_INFO"), None)
+                    if pei is not None:
+                        cand = [x for x in instrs if t <= x.offset < pei]
+                        if cand and cand[-1].opname.startswith("RETURN_") and not any(
+                                "JUMP" in x.opname for x in cand):
+                            block = [x.offset for x in cand]
                 # (a jump of the condition itself, such as a conditional expression's, leads elsewhere:
                 # the exit is the jump whose `return` block comes right before the handlers)
                 after = by_offset[block[-1]] + 1 if block else len(instrs)
                 if block is not None and after < len(instrs) and instrs[after].opname == "PUSH_EXC_INFO":
-                    return t, block
+                    entries = self._exception_entries() or []
+                    body_leaves = any(
+                        ins.offset < x.offset < jb.offset
+                        and (x.opname.startswith("RETURN_")
+                             or ("JUMP" in x.opname
+                                 and isinstance(self._get_jump_target(x), int)
+                                 and self._get_jump_target(x) > jb.offset))
+                        and any(e.start <= x.offset <= e.end + 4 and not e.lasti
+                                and e.start > ins.offset for e in entries)
+                        for x in instrs)
+                    if not entries or body_leaves:
+                        return t, block
         return None
 
     def _exit_block_before_handlers(self, guard_offset: int) -> Optional[Tuple[int, List[int], int]]:
@@ -4216,11 +4283,45 @@ class DecompilerGeneric(DecompilerBase):
         jb = instrs[idx]
         target = self._get_jump_target(jb)
         head = next((i for i in instrs if i.offset == target), None)
-        if head is None or (head.opname != "NOP" and self._late_exit_block(idx) is None):
+        if head is None:
             return False
         if any(k != idx and self._is_backward_instruction(i) and self._get_jump_target(i) == target
+               and not self._is_handler_exit_back_jump(k)
                for k, i in enumerate(instrs)):
             return False
+        if head.opname != "NOP" and self._late_exit_block(idx) is None:
+            # A `while cond:` whose body returns or breaks on every path
+            # but the handler's `continue`: the head is the condition,
+            # its guard jumps past this jump (or to the exit return
+            # before the handlers), and the try sits between them (#449).
+            guards = [ins for ins in instrs
+                      if target <= ins.offset < jb.offset
+                      and ins.opname.startswith("POP_JUMP") and "_IF_" in ins.opname]
+            if not guards:
+                return False
+            guard = guards[0]
+            return (isinstance(self._get_jump_target(guard), int)
+                    and self._get_jump_target(guard) > jb.offset
+                    and not any(target <= x.offset < guard.offset
+                                and x.opname in ("PUSH_EXC_INFO", "SETUP_FINALLY")
+                                for x in instrs)
+                    and any(guard.offset < x.offset < jb.offset
+                            and x.opname in ("PUSH_EXC_INFO", "SETUP_FINALLY")
+                            and (not self._exception_entries()
+                                 or any(e.target == x.offset and e.start > guard.offset
+                                        for e in self._exception_entries() or []))
+                            for x in instrs)
+                    # The body leaves on every path but the handler's:
+                    # a `return` or a jump out of it sits in the try.
+                    and any(guard.offset < x.offset < jb.offset
+                            and (x.opname.startswith("RETURN_")
+                                 or ("JUMP" in x.opname
+                                     and isinstance(self._get_jump_target(x), int)
+                                     and self._get_jump_target(x) > jb.offset))
+                            and (not self._exception_entries()
+                                 or any(e.start <= x.offset <= e.end + 4 and not e.lasti
+                                        for e in self._exception_entries() or []))
+                            for x in instrs))
         entries = self._exception_entries() or []
         handler = max((i.offset for i in instrs
                        if i.opname == "PUSH_EXC_INFO" and target <= i.offset < jb.offset), default=-1)
@@ -4251,7 +4352,30 @@ class DecompilerGeneric(DecompilerBase):
                 # Code that cannot fall through into this jump: whatever POP_EXCEPT
                 # lies further back belongs to a cleanup block, not to this edge.
                 break
-        return False
+        return self._pop_except_before_finally_copy(idx)
+
+    def _pop_except_before_finally_copy(self, idx: int) -> bool:
+        """
+        Whether the jump at *idx* leaves a clause through its `finally`
+        copy: `POP_EXCEPT`, the inlined finally body (one line), then
+        the jump (`except E: continue` with a `finally`, #449).
+        """
+        instrs = self.instructions
+        if idx == 0 or instrs[idx].opname.startswith("POP_JUMP"):
+            return False
+        lines = self._line_numbers()
+        line = lines[instrs[idx - 1].offset]
+        k = idx - 1
+        while k >= 0 and (lines[instrs[k].offset] == line
+                          or instrs[k].opname in _FILLER_OPS):
+            if "JUMP" in instrs[k].opname or instrs[k].opname in (
+                    "RETURN_VALUE", "RETURN_CONST", "RERAISE", "POP_EXCEPT",
+                    "PUSH_EXC_INFO", "CHECK_EXC_MATCH"):
+                break
+            k -= 1
+        while k >= 0 and instrs[k].opname == "POP_BLOCK":
+            k -= 1
+        return 0 <= k < idx - 1 and instrs[k].opname == "POP_EXCEPT"
 
     def _find_inner_back_jumps(self) -> dict:
         """
@@ -4354,6 +4478,9 @@ class DecompilerGeneric(DecompilerBase):
         cached = self.prescan.loop_ends.get(body_start)
         if cached is not None:
             return cached
+        canonicals = self.prescan.while_true_loop_nops
+        if body_start not in canonicals and self._canonical_loop_nop(body_start) in canonicals:
+            return self._loop_end_after(self._canonical_loop_nop(body_start))
         instrs = self.instructions
         last = None
         handler_last = None
@@ -4366,7 +4493,13 @@ class DecompilerGeneric(DecompilerBase):
                                     min(head, body_start), max(head, body_start))}
         for k, ins in enumerate(instrs):
             if ((self._is_backward_instruction(ins) or self._is_conditional_back_jump(ins))
-                    and ins.offset not in self.prescan.inner_back_jumps and self._get_jump_target(ins) in heads):
+                    and ins.offset not in self.prescan.inner_back_jumps
+                    # A canonical head pairs only with the closing edge whose
+                    # target it precedes, not with a nested loop's edge to
+                    # the shared body start (#449).
+                    and (self._canonical_loop_nop(self._get_jump_target(ins)) == body_start
+                         if body_start in canonicals and not self._is_handler_exit_back_jump(k)
+                         else self._get_jump_target(ins) in heads)):
                 # A handler that continues the loop jumps back to its head from the
                 # cold handler table, past the loop's own closing back-edge (3.14
                 # `while` re-enters at the condition, as `continue` does): that jump
@@ -4754,6 +4887,9 @@ class DecompilerGeneric(DecompilerBase):
         handlers = self._classify_handlers()
         self.prescan.suppress_push_exc_offsets = set(handlers.suppressed_push_exc)
         self._classify_try_nops(set(handlers.try_covered_starts))
+        # Which NOPs open a try decides which loop heads are equivalent,
+        # so loop ends cached before that was known are stale (#449).
+        self.prescan.loop_ends = {}
         self._find_finally_merge_labels()
         self._classify_handler_exit_jumps()
         real_push_exc, outer_handlers = self._map_handlers_to_merge_labels()
@@ -4921,6 +5057,11 @@ class DecompilerGeneric(DecompilerBase):
             if instrs[ahead].opname != "POP_EXCEPT":
                 continue
             loop_end = self._innermost_while_end(self._protected_offset(jf.offset))
+            if loop_end is not None and self._try_contains_loop(jf.offset, loop_end):
+                # The try contains the loop, so its clause is outside it:
+                # the jump to the code after the try is a rejoin, not a
+                # `break` (#449).
+                loop_end = None
             if loop_end is not None and self._get_jump_target(jf) >= loop_end:
                 self.prescan.exc_handler_jump_offsets.add(jf.offset)
                 self.prescan.exc_handler_break_offsets.add(jf.offset)
@@ -4931,6 +5072,18 @@ class DecompilerGeneric(DecompilerBase):
                 self.prescan.exc_handler_jump_offsets.add(jf.offset)
                 self.prescan.exc_handler_break_offsets.add(jf.offset)
                 self.prescan.exc_handler_continue_offsets.discard(jf.offset)
+
+    def _try_contains_loop(self, offset: int, loop_end: int) -> bool:
+        """Whether the except clause containing *offset* belongs to a try that contains the loop ending at *loop_end*."""
+        head = next((ins.offset for ins in reversed(self.instructions)
+                     if ins.offset <= offset and ins.opname == "PUSH_EXC_INFO"), None)
+        if head is None:
+            return False
+        return any(e.target == head and not e.lasti
+                   and any(e.start <= bs
+                           for bs in self.prescan.while_header_targets
+                           if self._loop_end_after(bs) == loop_end)
+                   for e in self._exception_entries() or [])
 
     def _handler_jump_is_threaded_break(self, jf: BytecodeInstruction) -> bool:
         """Whether handler jump *jf* breaks the innermost loop around its `try`, threaded to an enclosing head."""
@@ -4984,17 +5137,29 @@ class DecompilerGeneric(DecompilerBase):
         heads = self.prescan.while_header_targets
         if heads.get(target) != -1 or heads.get(inner_while) != -1:
             return False
+        canonicals = self.prescan.while_true_loop_nops
+        if target in canonicals or inner_while in canonicals:
+            # The canonical loop NOP and the body start its closing edge
+            # targets are one loop; an inner canonical head is its own
+            # loop (#449).
+            return (target in canonicals and inner_while not in canonicals
+                    and self._canonical_loop_nop(inner_while) == target)
         inner_ins = next((ins for ins in self.instructions if ins.offset == inner_while), None)
-        if inner_ins is None or (inner_ins.opname == "NOP"
-                                 and inner_while not in self.prescan.try_nop_offsets):
+        if inner_ins is None:
             return False
-        if any(target < head < inner_while for head in heads):
-            return False
-        if any(target < ins.offset < inner_while and ins.opname == "NOP"
-               for ins in self.instructions):
-            return False
-        if not all(ins.opname in _WHILE_TRIVIAL_OPS for ins in self.instructions
-                   if target <= ins.offset < inner_while):
+        if inner_ins.opname == "NOP" and inner_while not in self.prescan.try_nop_offsets:
+            # A `pass` before the `try` is recorded as a head of its own;
+            # it is the same loop when the `try` NOP follows it directly
+            # (the closing-edge check below still separates nested
+            # loops, whose outer closing edge comes after the inner's).
+            following = [ins for ins in self.instructions if ins.offset > inner_while]
+            if not following or following[0].offset not in self.prescan.try_nop_offsets:
+                return False
+        if (any(target < head < inner_while for head in heads)
+                or any(target < ins.offset < inner_while and ins.opname == "NOP"
+                       for ins in self.instructions)
+                or not all(ins.opname in _WHILE_TRIVIAL_OPS for ins in self.instructions
+                           if target <= ins.offset < inner_while)):
             return False
         # Without even a `pass` between them, the outer loop's closing
         # back-edge targets the inner loop's NOP, directly before its
@@ -5196,6 +5361,188 @@ class DecompilerGeneric(DecompilerBase):
 
     def _merge_label_for_entry(self, entry, body_end: int, exc_entries) -> Optional[int]:
         """The label where the paths of the try that ``entry`` covers rejoin, or None."""
+        merge = self._merge_label_basic(entry, body_end, exc_entries)
+        handler = entry.target
+        body_start = min((e.start for e in exc_entries if e.target == handler and not e.lasti),
+                         default=entry.start)
+        if merge is None and self._supports("cold_handlers"):
+            merge = self._clamped_merge_label(entry, body_end, exc_entries)
+        rejoins = self._handler_rejoin_targets(handler, body_start, body_end)
+        # A finally-merge label the body jumps to, before the handler, is
+        # where the clauses are written, not a loop exit beyond it (#449).
+        jump_targets = {self._get_jump_target(ins) for ins in self.instructions
+                        if "JUMP" in ins.opname and body_start <= ins.offset < handler}
+        finally_merges = [m for m in self.prescan.finally_merge_offsets
+                          if body_end < m and (m in jump_targets or m - 2 in jump_targets)
+                          and (m < handler or not self._supports("cold_handlers"))]
+        if finally_merges and (merge is None or merge > min(finally_merges)):
+            return min(finally_merges)
+        if self._supports("cold_handlers"):
+            cold = [t for t in rejoins if body_end < t < handler
+                    and t in self.prescan.finally_merge_offsets]
+            if cold and (merge is None or (merge > min(cold)
+                                           and merge not in self.prescan.finally_merge_offsets)):
+                # The clauses jump to the code after the try, before the
+                # handler: that rejoin, not the loop exit beyond it, is
+                # where they are written (#449).
+                return min(cold)
+            if self._handlers_all_leave(handler, body_end) and (
+                    merge is None or merge not in self.prescan.finally_merge_offsets):
+                candidate = self._normal_continuation_merge(body_start, body_end, handler)
+                if candidate is not None and (merge is None or candidate < merge):
+                    return candidate
+            if merge is None:
+                merge = self._exit_return_merge(handler, body_end)
+            return merge
+        # Inline handlers (3.11): a clause jump to the same label the
+        # body's normal path jumps to, past the handler, is the rejoin,
+        # even when a loop-exit label was read first (#449).
+        normal = {self._get_jump_target(ins) for ins in self.instructions
+                  if body_end <= ins.offset < handler
+                  and ins.opname in ("JUMP_FORWARD", "JUMP_ABSOLUTE")}
+        both = [t for t in rejoins if t in normal and t > handler]
+        if both and merge is not None and merge > min(both):
+            loop_exits = {self._get_jump_target(ins) for ins in self.instructions
+                          if ins.opname == "FOR_ITER"}
+            loop_exits |= {self._loop_end_after(bs) for bs in self.prescan.while_header_targets}
+            if merge in loop_exits:
+                return min(both)
+        return merge
+
+    def _exit_return_merge(self, handler: int, body_end: int) -> Optional[int]:
+        """The loop-exit `return` right before the handlers, where the clauses are written (#449).
+
+        A lone clause that rejoins the loop head is not this shape: a
+        clause must break through a copy of that return, or there must
+        be several clauses.
+        """
+        clause_break_copy = any(
+            ins.opname == "POP_EXCEPT" and ins.offset > handler
+            and self._return_block_at(ins.offset + 2) is not None
+            for ins in self.instructions)
+        multi_clause = sum(1 for ins in self.instructions
+                           if ins.offset > handler
+                           and ins.opname == "CHECK_EXC_MATCH") >= 2
+        if not (clause_break_copy or multi_clause):
+            return None
+        guard_targets = {self._get_jump_target(self._instruction_at(guard))
+                         for guard in self.prescan.while_header_targets.values()
+                         if guard >= 0 and self._instruction_at(guard) is not None}
+        for ins in self.instructions:
+            if body_end <= ins.offset < handler and ins.offset in guard_targets:
+                block = self._return_block_at(ins.offset)
+                if block is not None and block[-1] + 2 == handler:
+                    return ins.offset
+        return None
+
+    def _clamped_merge_label(self, entry, body_end: int, exc_entries) -> Optional[int]:
+        """
+        The merge label read from a body end clamped to the try's own
+        ranges, or None (#449).
+
+        Entries starting in cold handler code (an inner handler's
+        clean-up, protected by this handler) inflate the body end past
+        the first handler, and no merge is found. The clamped end is
+        only used when it makes the try the last statement of its loop,
+        with only closing machinery between body and merge.
+        """
+        first_pei = min((ins.offset for ins in self.instructions
+                         if ins.opname == "PUSH_EXC_INFO"), default=None)
+        if first_pei is None or body_end <= first_pei:
+            return None
+        ends = [e.end for e in exc_entries if e.target == entry.target and e.start < first_pei]
+        if not ends:
+            return None
+        clamped = max(ends)
+        merge = self._merge_label_basic(entry, clamped, exc_entries)
+        if merge is None or clamped > merge:
+            return None
+        if merge not in {self._loop_end_after(head) for head in self.prescan.while_header_targets}:
+            return None
+        if all(ins.opname.startswith("JUMP")
+               or ins.opname in ("NOP", "RESUME", "NOT_TAKEN", "CACHE",
+                                 "POP_BLOCK", "POP_EXCEPT", "POP_TOP")
+               for ins in self.instructions if clamped <= ins.offset < merge):
+            return merge
+        return None
+
+    def _handler_rejoin_targets(self, handler: int, body_start: int, body_end: int) -> List[int]:
+        """Labels the except clauses of *handler* jump to after `POP_EXCEPT`."""
+        instrs = self.instructions
+        start = next((n for n, ins in enumerate(instrs) if ins.offset == handler), None)
+        if start is None:
+            return []
+        end = self._handlers_end_index(start)
+        if end is None:
+            end = len(instrs)
+        by_offset = {ins.offset: ins for ins in instrs}
+        rejoins = []
+        for k in range(start, end):
+            ins = instrs[k]
+            if "JUMP" not in ins.opname:
+                continue
+            if "POP_EXCEPT" not in [x.opname for x in instrs[max(0, k - 4):k]]:
+                continue
+            target = self._get_jump_target(ins)
+            if (isinstance(target, int) and body_start < target != body_end
+                    and target not in self.prescan.while_header_targets
+                    and target in by_offset
+                    and by_offset[target].opname not in ("FOR_ITER", "EXTENDED_ARG")):
+                rejoins.append(target)
+        return rejoins
+
+    def _normal_continuation_merge(self, body_start: int, body_end: int,
+                                   handler: int) -> Optional[int]:
+        """
+        Where a try whose clauses all leave rejoins the code after it in
+        its loop, or None (#449).
+
+        The body's conditional `break` lands on the merge NOP after the
+        body, or the body falls through to the tail; either way the
+        label lies inside the enclosing loop, before its end. A label
+        past the loop is post-loop code, not a tail.
+        """
+        by_offset = {ins.offset: ins for ins in self.instructions}
+        candidates = []
+        if body_end in by_offset and by_offset[body_end].opname == "NOP":
+            candidates.append(body_end)
+        for ins in self.instructions:
+            if body_start <= ins.offset < body_end and (
+                    "POP_JUMP" in ins.opname or "JUMP_IF" in ins.opname):
+                target = self._get_jump_target(ins)
+                if (isinstance(target, int) and body_end <= target < handler
+                        and target in by_offset and by_offset[target].opname == "NOP"):
+                    candidates.append(target)
+        body = [ins for ins in self.instructions if body_start <= ins.offset < body_end]
+        falls = bool(body) and not body[-1].opname.startswith(
+            ("RETURN_", "JUMP", "POP_JUMP", "RAISE", "RERAISE"))
+        if candidates:
+            candidate = min(candidates)
+        elif (falls and body_end < handler and body_end in by_offset
+              and by_offset[body_end].opname not in ("PUSH_EXC_INFO", "NOT_TAKEN", "CACHE",
+                                                     "POP_TOP", "POP_BLOCK", "POP_EXCEPT")
+              and not by_offset[body_end].opname.startswith(("JUMP", "RETURN_"))):
+            candidate = body_end
+        else:
+            return None
+        if self._return_block_at(candidate) is not None:
+            return None   # the code after the loop, not a tail in it
+        following = [ins for ins in self.instructions if ins.offset > candidate
+                     and ins.opname not in _FILLER_OPS]
+        if following and (self._return_block_at(following[0].offset) is not None
+                          or self._is_backward_instruction(following[0])):
+            return None   # a break-if merge NOP before the loop exit, not a tail
+        loop_ends = [self._loop_end_after(bs) for bs in self.prescan.while_header_targets
+                     if bs < body_start]
+        loop_ends += [self._get_jump_target(ins) for ins in self.instructions
+                      if ins.opname == "FOR_ITER" and ins.offset < body_start
+                      and isinstance(self._get_jump_target(ins), int)]
+        if any(body_start < candidate < end for end in loop_ends):
+            return candidate
+        return None
+
+    def _merge_label_basic(self, entry, body_end: int, exc_entries) -> Optional[int]:
+        """The merge label read directly from the body's layout, before the #449 corrections."""
         merges = self.prescan.finally_merge_offsets
         if body_end in merges:
             return body_end   # already a known finally-merge label
@@ -5289,12 +5636,16 @@ class DecompilerGeneric(DecompilerBase):
             not_here = set(exit_only) | set(outer_handlers.values()) | set(outer_inner.values())
             self._set_aside_try_else(_exc_entries, real_push_exc, _body_end_by_target, not_here)
 
-        # Map: first real PUSH_EXC_INFO → finally-merge offset
-        for e in _exc_entries:
-            if e.target in real_push_exc:
-                merge = self._merge_label_for_entry(e, _body_end_by_target[e.target], _exc_entries)
-                if merge is not None:
-                    self._record_handler_merge(merge, e.target)
+        # Map: first real PUSH_EXC_INFO → finally-merge offset. One try
+        # statement has one merge label, however many table entries share
+        # its handler: recording a label per entry writes the clauses
+        # twice when the entries disagree (#449).
+        for target in sorted(real_push_exc):
+            merges = [self._merge_label_for_entry(e, _body_end_by_target[target], _exc_entries)
+                      for e in _exc_entries if e.target == target]
+            merges = [merge for merge in merges if merge is not None]
+            if merges:
+                self._record_handler_merge(min(merges), target)
 
         self._join_outer_handlers(outer_inner)
         return real_push_exc, outer_handlers
@@ -5337,6 +5688,21 @@ class DecompilerGeneric(DecompilerBase):
                 if pei_off <= ins.offset < end_off:
                     self.prescan.wrapper_body_suppress.add(ins.offset)
 
+    def _inline_handler_cap(self, push_off: int, handler_end: int) -> int:
+        """Inline handlers end at their clean-up; what follows (an `else:` jump, the tail) is not clause code (#449)."""
+        instrs = self.instructions
+        start_idx = next((k for k, ins in enumerate(instrs) if ins.offset == push_off), None)
+        end_idx = self._handlers_end_index(start_idx) if start_idx is not None else None
+        if end_idx is None:
+            return handler_end
+        cleanup = next((e.target for e in self._exception_entries() or []
+                        if e.start == push_off and e.lasti), None)
+        if cleanup is not None:
+            trio = [ins for ins in instrs if ins.offset >= cleanup][:3]
+            if trio:
+                return trio[-1].offset + 2
+        return instrs[end_idx].offset + 2
+
     def _render_handler_sections(self, real_push_exc: set):
         """Pre-render each except-clause section and hide its instructions; they are written at the merge label."""
         instrs = self.instructions
@@ -5360,6 +5726,9 @@ class DecompilerGeneric(DecompilerBase):
                 # The code where the try's paths rejoin is not part of its handlers.
                 if push_off < merge_off < handler_end:
                     handler_end = merge_off
+                if not self._supports("cold_handlers"):
+                    handler_end = min(handler_end,
+                                      self._inline_handler_cap(push_off, handler_end))
 
                 # Collect handler instructions (not already suppressed as finally body)
                 handler_instrs = [
@@ -5773,6 +6142,8 @@ class DecompilerGeneric(DecompilerBase):
                 continue
             try_start = min((e.start for e in entries if e.target == handler), default=start)
             copies = self._find_finally_copies(template, try_start, owner)
+            idx, end_idx, label = self._jump_reached_finally_copy(
+                entries, handler, start, copies, (idx, end_idx, label))
             after_return = self._copy_precedes_final_return(end_idx)
             if after_return == handler:
                 # the body ends in `return`: the copy before it is not source either
@@ -5790,6 +6161,29 @@ class DecompilerGeneric(DecompilerBase):
                 self.prescan.finally_merge_offsets.add(label if label is not None else instrs[idx].offset)
                 found.add(handler)
         return found
+
+    def _jump_reached_finally_copy(self, entries, handler, start, copies, state):
+        """Prefer the finally copy a jump from inside the protected range lands on (#449).
+
+        A copy inside a conditional `break` is not the normal path.
+        """
+        idx, end_idx, label = state
+        instrs = self.instructions
+        ranges = [e for e in entries if e.target == handler and not e.lasti]
+        jump_targets = {self._get_jump_target(ins) for ins in instrs
+                        if "JUMP" in ins.opname
+                        and (any(e.start <= ins.offset < e.end for e in ranges)
+                             # 3.11: the normal path jumps over the
+                             # inline handlers to the copy after them
+                             or (start or 0) <= ins.offset < handler)}
+        for copy_start, copy_end, is_copy in copies:
+            if not is_copy or copy_start == idx:
+                continue
+            offset = instrs[copy_start].offset
+            if offset >= (start or 0) and (offset in jump_targets
+                                           or offset - 2 in jump_targets):
+                return copy_start, copy_end, None
+        return idx, end_idx, label
 
     def _else_start(self, tail: List[BytecodeInstruction], before: List[BytecodeInstruction],
                     handler: int) -> Optional[int]:
@@ -5853,7 +6247,18 @@ class DecompilerGeneric(DecompilerBase):
         after = tail[end].offset if end < len(tail) else handler
         start = tail[k].offset
         after = self._cap_else_region(start, after, body_start)
-        return (start, after) if after is not None and after > start else None
+        if after is None or after <= start:
+            return None
+        region = [ins for ins in instrs if start <= ins.offset < after]
+        if (region and handler_lines
+                and all(ins.opname in ("POP_TOP", "POP_BLOCK", "NOP", "CACHE", "NOT_TAKEN")
+                        or "JUMP" in ins.opname for ins in region)
+                and max(lines[ins.offset] for ins in region) < min(handler_lines)):
+            # Only the machinery of a `break` ending the body, on a line
+            # before the first clause: the body exit, not an `else:`
+            # (a real `else: break` is written after the clauses) (#449).
+            return None
+        return (start, after)
 
     def _else_clause_end(self, tail: List[BytecodeInstruction], k: int, body_end: int, handler: int,
                          rejoin: Optional[int]) -> int:
@@ -6088,7 +6493,15 @@ class DecompilerGeneric(DecompilerBase):
         if k >= len(self.instructions) or self.instructions[k].opname != "JUMP_FORWARD":
             return None
         target = self._get_jump_target(self.instructions[k])
-        return target if isinstance(target, int) and target > handler else None
+        if not isinstance(target, int):
+            return None
+        if target > handler:
+            return target
+        # Cold handlers sit past the code after the try, so the normal
+        # path can jump to a merge label before the handler (#449).
+        if body_end < target < handler and target in self.prescan.finally_merge_offsets:
+            return target
+        return None
 
     def _try_body_limit(self, handler: int, entries: list) -> int:
         """
@@ -6332,8 +6745,8 @@ class DecompilerGeneric(DecompilerBase):
                 return True
             # Stop early if we cross a non-trivial boundary
             if instrs[check_idx].opname in ("CALL", "BINARY_OP", "COMPARE_OP"):
-                return False
-        return False
+                break
+        return self._pop_except_before_finally_copy(jb_idx)
 
     def _follows_range_end(self, k: int, range_ends: set) -> bool:
         """True if one of *range_ends* (offsets) is at ``instrs[k]`` or just before it, past only NOPs."""
@@ -9437,6 +9850,15 @@ class DecompilerGeneric(DecompilerBase):
         if empty_if or self._early_continue_ends_if(instr, body_start):
             self._append_reconstructed("continue")
 
+    def _handler_break_jump(self, instr: BytecodeInstruction) -> None:
+        """A `break` in an except clause of a `while`; clause-final, it closes the clause (#449)."""
+        self._append_reconstructed("break")
+        later_clause = any(
+            x.opname == "CHECK_EXC_MATCH" or x.offset in self.prescan.bare_clause_entries
+            for x in self.instructions[self.pc:self.pc + 6])
+        if not later_clause and not self._exit_ends_an_if(self.pc, instr):
+            self._close_except_clause()
+
     def _op_jump(self, instr: BytecodeInstruction):
         """
         Handle jump opcodes and reconstruct high-level control flow constructs (break, continue, else, while),
@@ -9467,7 +9889,7 @@ class DecompilerGeneric(DecompilerBase):
         jump_target = self._get_jump_target(instr)
 
         if instr.offset in self.prescan.exc_handler_break_offsets:
-            self._append_reconstructed("break")   # (`break` in an except clause of a `while`)
+            self._handler_break_jump(instr)
             return
 
         if self._is_value_jump_to_return(instr, jump_target):
@@ -9550,6 +9972,18 @@ class DecompilerGeneric(DecompilerBase):
     def _while_true_block_end(self, nop_body_start: int) -> int:
         """Offset where a `while True:` block headed at *nop_body_start* ends."""
         loop_end = self._loop_end_after(nop_body_start)
+        if nop_body_start in self.prescan.while_true_loop_nops and any(
+                canonical < nop_body_start and self._loop_end_after(canonical) > loop_end
+                for canonical in self.prescan.while_true_loop_nops):
+            # An enclosing canonical loop shares this head as its body
+            # start: extending to the cold handler would swallow its
+            # tail (#449).
+            return loop_end
+        if any(merge < loop_end for merge in self.prescan.push_exc_to_finally_merge):
+            # The handler is deferred at a merge inside the loop, before
+            # the tail: the block closes at its closing back-edge and
+            # post-loop code stays outside (#449).
+            return loop_end
         if self._supports("cold_handlers") and not self._supports("inverted_loop_guards"):
             # Cold handlers sit past the code after the loop: when the
             # furthest jump back to this head is a handler `continue`,
@@ -9616,7 +10050,19 @@ class DecompilerGeneric(DecompilerBase):
                 loop_end = max(loop_end, max(ins.offset for ins in back) + 2)
         return loop_end
 
+    def _is_alias_while_head(self, instr: BytecodeInstruction) -> bool:
+        """An alias head of a loop already opened at its canonical NOP, or a `pass` head equivalent to the loop NOP before it (#449)."""
+        return (self.prescan.while_header_targets.get(instr.offset) == -1
+                and instr.offset not in self.prescan.try_nop_offsets
+                and instr.offset not in self.prescan.while_true_loop_nops
+                and (self._canonical_loop_nop(instr.offset) in self.prescan.while_true_loop_nops
+                     or any(earlier < instr.offset
+                            and self._equivalent_while_heads(earlier, instr.offset)
+                            for earlier in self.prescan.while_header_targets)))
+
     def _op_nop(self, instr: BytecodeInstruction):
+        if self._is_alias_while_head(instr):
+            return
         opname = instr.opname
         # NOP in CPython 3.11+ serves several roles:
         #   1. try-block entry marker — any NOP whose offset is in
@@ -9967,6 +10413,21 @@ class DecompilerGeneric(DecompilerBase):
                 continue
             if self._is_handler_exit_back_jump(i):
                 continue
+            if (not ins.is_jump_target and i > 0 and self.instructions[i - 1].opname
+                    in ("JUMP_FORWARD", "JUMP_ABSOLUTE", "RERAISE")
+                    and any(other.offset > ins.offset
+                            and self._is_backward_instruction(other)
+                            and not other.opname.startswith("POP_JUMP")
+                            and self._get_jump_target(other) == target
+                            for other in self.instructions)
+                    and any(instr.offset < x.offset < ins.offset
+                            and x.opname in ("SETUP_FINALLY", "PUSH_EXC_INFO")
+                            for x in self.instructions)):
+                # The unreachable `else: continue` the guard was threaded
+                # past: the `if` body runs to the loop's real closing
+                # edge, tail included (#449). A lone such back-edge is
+                # the loop's own closing edge after a `break`.
+                continue
             if best is None or ins.offset < best:
                 best = ins.offset
         return best
@@ -10055,67 +10516,83 @@ class DecompilerGeneric(DecompilerBase):
                     _fb.add(nxt.offset)
                     self.prescan.finally_body_suppress = _fb
             return
-
-        # Non-break forward jump -> reconstruct as else-branch only when a
-        # prior if-block whose target matches jump_target is actually open.
-        # (Exception-handler jumps are always excluded.)
         if instr.offset not in self.prescan.exc_handler_jump_offsets:
-            next_offset = -1
-            nxt = self.pc
-            # (a `with` block's exception handler, hidden, may sit between the jump and the else)
-            while (nxt < len(self.instructions)
-                   and self.instructions[nxt].offset in self.prescan.finally_body_suppress):
-                nxt += 1
-            if nxt < len(self.instructions):
-                next_offset = self.instructions[nxt].offset
-
-            matched_bi = None
-            for bi in range(len(self.blocks)-1, -1, -1):
-                if self.blocks[bi][1] == "if" and self.blocks[bi][0] == next_offset:
-                    matched_bi = bi
-                    break
-
-            if matched_bi is not None:
-                # Force close any blocks nested INSIDE (above) the matched if block.
-                # Only pop interior 'if' blocks — stop at any outer structural block
-                # (else, while, for, try_body, etc.) which we must NOT collapse.
-                while len(self.blocks) - 1 > matched_bi:
-                    _, cb_type = self.blocks[-1]
-                    # Stop if we hit a block that is not an inner if/else branch
-                    # (a `with` whose exit handler is hidden ends at this jump too)
-                    if cb_type not in ("if", "else") and not (
-                            cb_type == "with" and self.blocks[-1][0] < next_offset
-                            and not self._supports("exception_table")):
-                        break
-                    self.blocks.pop()
-                    if cb_type not in _NO_PASS_TYPES:
-                        last_idx = len(self.reconstructed) - 1
-                        while last_idx >= 0 and not self.reconstructed[last_idx].strip():
-                            last_idx -= 1
-                        if last_idx >= 0 and self.reconstructed[last_idx].strip().endswith(":"):
-                            self._append_reconstructed("pass")
-                    if cb_type not in _NO_INDENT_TYPES:
-                        self.indent_level -= 1
-
-                if matched_bi != len(self.blocks) - 1:
-                    return
-
-                last_idx = len(self.reconstructed) - 1
-                while last_idx >= 0 and not self.reconstructed[last_idx].strip():
-                    last_idx -= 1
-                if last_idx >= 0 and self.reconstructed[last_idx].strip().endswith(":"):
-                    self._append_reconstructed("pass")
-
-                self.indent_level -= 1
-                self._append_reconstructed("else:")
-                self.indent_level += 1
-                self.blocks.pop(matched_bi)  # pop the matched 'if' block
-                # (when this `if`/`else` is the last statement of an enclosing branch, the
-                # jump is threaded past the code that follows that branch: the `else:` still
-                # ends where the branch does)
-                else_end = self._clip_else_end(instr.offset, jump_target)
-                self.blocks.append((else_end, "else"))
+            self._forward_jump_else(instr, jump_target)
         return
+
+    def _close_blocks_above_if(self, matched_bi: int, jump_target: int, next_offset: int) -> None:
+        """Force-close blocks nested inside the matched `if`, stopping at outer structural blocks."""
+        if matched_bi is not None:
+            # Force close any blocks nested INSIDE (above) the matched if block.
+            # Only pop interior 'if' blocks — stop at any outer structural block
+            # (else, while, for, try_body, etc.) which we must NOT collapse.
+            while len(self.blocks) - 1 > matched_bi:
+                cb_end, cb_type = self.blocks[-1]
+                if cb_type == "try_body" and cb_end == jump_target:
+                    # The try ending the `if` branch rejoins where the
+                    # branch jumps to: its handlers are written here,
+                    # before the `else:`, not at that label after it
+                    # (#449).
+                    self.blocks.pop()
+                    self.indent_level -= 1
+                    self.prescan.finally_merge_offsets.discard(cb_end)
+                    self.prescan.except_only_merge_offsets.discard(cb_end)
+                    self._emit_deferred_finally(cb_end, self.indent_level)
+                    continue
+                # Stop if we hit a block that is not an inner if/else branch
+                # (a `with` whose exit handler is hidden ends at this jump too)
+                if cb_type not in ("if", "else") and not (
+                        cb_type == "with" and self.blocks[-1][0] < next_offset
+                        and not self._supports("exception_table")):
+                    break
+                self.blocks.pop()
+                if cb_type not in _NO_PASS_TYPES:
+                    last_idx = len(self.reconstructed) - 1
+                    while last_idx >= 0 and not self.reconstructed[last_idx].strip():
+                        last_idx -= 1
+                    if last_idx >= 0 and self.reconstructed[last_idx].strip().endswith(":"):
+                        self._append_reconstructed("pass")
+                if cb_type not in _NO_INDENT_TYPES:
+                    self.indent_level -= 1
+
+
+    def _forward_jump_else(self, instr: BytecodeInstruction, jump_target: int) -> None:
+        """Reconstruct the `else:` a non-break forward jump opens, when a matching `if` is open."""
+        next_offset = -1
+        nxt = self.pc
+        # (a `with` block's exception handler, hidden, may sit between the jump and the else)
+        while (nxt < len(self.instructions)
+               and self.instructions[nxt].offset in (
+                   self.prescan.finally_body_suppress
+                   | self.prescan.handler_section_suppress)):
+            nxt += 1
+        if nxt < len(self.instructions):
+            next_offset = self.instructions[nxt].offset
+
+        matched_bi = None
+        for bi in range(len(self.blocks)-1, -1, -1):
+            if self.blocks[bi][1] == "if" and self.blocks[bi][0] == next_offset:
+                matched_bi = bi
+                break
+        if matched_bi is None:
+            return
+        self._close_blocks_above_if(matched_bi, jump_target, next_offset)
+        if matched_bi != len(self.blocks) - 1:
+            return
+        last_idx = len(self.reconstructed) - 1
+        while last_idx >= 0 and not self.reconstructed[last_idx].strip():
+            last_idx -= 1
+        if last_idx >= 0 and self.reconstructed[last_idx].strip().endswith(":"):
+            self._append_reconstructed("pass")
+        self.indent_level -= 1
+        self._append_reconstructed("else:")
+        self.indent_level += 1
+        self.blocks.pop(matched_bi)  # pop the matched 'if' block
+        # (when this `if`/`else` is the last statement of an enclosing branch, the
+        # jump is threaded past the code that follows that branch: the `else:` still
+        # ends where the branch does)
+        else_end = self._clip_else_end(instr.offset, jump_target)
+        self.blocks.append((else_end, "else"))
 
     def _rewrite_if_as_while(self, instr: BytecodeInstruction, body_start: int) -> None:
         """A jump back with no recorded loop guard (3.14 do-while layouts): drain the duplicated condition and turn the open `if` into `while`."""
