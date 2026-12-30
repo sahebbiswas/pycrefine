@@ -114,8 +114,21 @@ _TRY_LOAD_OPS = frozenset({"LOAD_NAME", "LOAD_GLOBAL", "LOAD_FAST",
                           "LOAD_FAST_BORROW_LOAD_FAST_BORROW", "LOAD_CLASSDEREF"})
 
 
-# What an `except` clause's type expression is made of, up to its CHECK_EXC_MATCH.
-_EXC_TYPE_EXPR_OPS = _TRY_LOAD_OPS | frozenset({"LOAD_ATTR", "LOAD_CONST", "BUILD_TUPLE", "PUSH_NULL", "NOP", "CACHE"})
+# What an `except` clause's type expression is made of, up to its CHECK_EXC_MATCH:
+# loads and the expression ops that combine them (`ERRORS[0]`, `get_err()`,
+# `IndexError | ValueError`, a starred tuple), across the supported versions.
+_EXC_TYPE_EXPR_OPS = _TRY_LOAD_OPS | frozenset({
+    "LOAD_ATTR", "LOAD_CONST", "BUILD_TUPLE", "BUILD_LIST", "PUSH_NULL", "NOP", "CACHE",
+    "BINARY_OP", "BINARY_SUBSCR", "BINARY_SLICE", "BINARY_ADD", "BINARY_SUBTRACT",
+    "BINARY_MULTIPLY", "BINARY_TRUE_DIVIDE", "BINARY_FLOOR_DIVIDE", "BINARY_MODULO",
+    "BINARY_POWER", "BINARY_LSHIFT", "BINARY_RSHIFT", "BINARY_OR", "BINARY_XOR",
+    "BINARY_AND", "BINARY_MATRIX_MULTIPLY", "UNARY_POSITIVE", "UNARY_NEGATIVE",
+    "UNARY_NOT", "UNARY_INVERT", "CALL", "CALL_FUNCTION", "CALL_FUNCTION_EX",
+    "CALL_METHOD", "LOAD_METHOD", "KW_NAMES", "UNPACK_SEQUENCE", "UNPACK_EX",
+    "LIST_EXTEND", "MAKE_FUNCTION", "LOAD_CLOSURE", "COPY_FREE_VARS", "EXTENDED_ARG",
+    "SWAP", "COPY", "LOAD_FAST_AND_CLEAR", "LOAD_LOCALS", "LOAD_SUPER_ATTR",
+    "FORMAT_VALUE", "BUILD_STRING", "COMPARE_OP", "CONTAINS_OP", "IS_OP", "TO_BOOL",
+})
 
 
 _TRY_LOOP_HEADS = frozenset({"FOR_ITER", "GET_ITER", "GET_ANEXT", "GET_AWAITABLE"})

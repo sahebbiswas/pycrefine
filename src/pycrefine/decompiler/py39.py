@@ -457,9 +457,21 @@ class Decompiler39(DecompilerGeneric):
                           not in ("RERAISE", "RETURN_VALUE", "RETURN_CONST"))]
             if len(backs) < 2:
                 continue
+            # Only a forward `break` (JUMP_ABSOLUTE) landing between the
+            # back-edges is a second loop's exit: a JUMP_FORWARD there is
+            # a branch rejoining, or a try body jumping over its
+            # handlers, in one loop whose `continue` is the first
+            # back-edge (#451).
             landings = [self._get_jump_target(ins) for ins in self.instructions
-                        if ins.opname in ("JUMP_FORWARD", "JUMP_ABSOLUTE")
-                        and ins.offset < backs[0].offset < self._get_jump_target(ins) <= backs[-1].offset]
+                        if ins.opname == "JUMP_ABSOLUTE"
+                        and ins.offset < backs[0].offset < self._get_jump_target(ins) <= backs[-1].offset
+                        # A landing that reaches the closing back-edge
+                        # through only POP_BLOCKs is a branch rejoining
+                        # at the end of a try body, not a break out of
+                        # an inner loop (that jump threads to the head).
+                        and not all(x.opname == "POP_BLOCK"
+                                    for x in self.instructions
+                                    if self._get_jump_target(ins) <= x.offset < backs[-1].offset)]
             if not landings:
                 continue
             self.prescan.duplicate_while_ends[head] = [backs[-1].offset + 2, min(landings)]
@@ -1019,7 +1031,13 @@ class Decompiler39(DecompilerGeneric):
             # These are CPython 3.9's implicit for-loop back-edges — not user
             # `continue` statements — and emitting them causes `continue` to
             # appear outside the `try` block, producing SyntaxError.
-            if self._is_unreachable_else_continue_39(instr):
+            # ...unless an open `if` ends right after this jump: then it
+            # is the separator between the branches of an `if` whose body
+            # ends in a try/except, and suppressing it runs the `else`
+            # body unconditionally (#451).
+            if self._is_unreachable_else_continue_39(instr) and not any(
+                    kind == "if" and end == instr.offset + 2
+                    for end, kind in self.blocks):
                 return
             body_start = jump_target
             body_instr = next(

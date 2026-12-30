@@ -11,6 +11,7 @@ from .._constants import (
     _VALUE_OPS,
     _COMPOUND_EXPR_OPS,
     _COMPOUND_SKIP,
+    _EXC_TYPE_EXPR_OPS,
     _GENERIC_SKIP_OPS,
     _INPLACE_ASSIGN_MAP,
     _IS_COMP_GEN_SKIP,
@@ -595,9 +596,7 @@ class DecompilerGeneric(DecompilerBase):
             self.prescan.empty_try_handlers[anchor] = [instrs[k] for k in region]
         self.instructions = [x for k, x in enumerate(instrs) if k not in drop]
 
-    _EXCEPT_TYPE_OPS = ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FAST", "LOAD_DEREF", "LOAD_ATTR", "LOAD_CONST",
-                        "BUILD_TUPLE", "PUSH_NULL", "NOP", "CACHE", "COPY", "LOAD_FAST_CHECK",
-                        "LOAD_FAST_BORROW", "LOAD_FAST_AND_CLEAR", "LOAD_LOCALS", "LOAD_CLASSDEREF")
+    _EXCEPT_TYPE_OPS = _EXC_TYPE_EXPR_OPS
 
     def _starts_except_handler(self, handler_idx: int) -> bool:
         """
@@ -611,7 +610,8 @@ class DecompilerGeneric(DecompilerBase):
             return True
         while k < len(instrs) and instrs[k].opname in self._EXCEPT_TYPE_OPS:
             k += 1
-        return k < len(instrs) and instrs[k].opname in ("CHECK_EXC_MATCH", "JUMP_IF_NOT_EXC_MATCH")
+        return k < len(instrs) and instrs[k].opname in (
+            "CHECK_EXC_MATCH", "CHECK_EG_MATCH", "JUMP_IF_NOT_EXC_MATCH")
 
     def _empty_try_finally_copy(self, nops: Tuple[int, ...]) -> Optional[range]:
         """
@@ -4097,9 +4097,11 @@ class DecompilerGeneric(DecompilerBase):
         instrs = self.instructions
         candidates = []
         for n in range(after_block, len(instrs) - 1):
-            if instrs[n].opname != "PUSH_EXC_INFO" or not any(
-                    x.opname in ("CHECK_EXC_MATCH", "CHECK_EG_MATCH")
-                    for x in instrs[n + 1:n + 5]):
+            # A clause handler, however long its exception-type prefix:
+            # a tuple of three types puts the match past any short
+            # window, and skipping it misplaces the exit return (#451).
+            if instrs[n].opname != "PUSH_EXC_INFO" \
+                    or not self._starts_except_handler(n):
                 continue
             starts = [e.start for e in entries
                       if e.target == instrs[n].offset and not e.lasti]
@@ -4130,8 +4132,7 @@ class DecompilerGeneric(DecompilerBase):
                 break
             nxt = next((n for n in range(reraise, min(reraise + 25, len(instrs) - 1))
                         if instrs[n].opname == "PUSH_EXC_INFO"
-                        and any(x.opname in ("CHECK_EXC_MATCH", "CHECK_EG_MATCH")
-                                for x in instrs[n + 1:n + 5])
+                        and self._starts_except_handler(n)
                         # An enclosing try's handler protects code
                         # from before the guard; never chain to it,
                         # even when no clause jumps back (a
@@ -5639,9 +5640,24 @@ class DecompilerGeneric(DecompilerBase):
                 if (isinstance(target, int) and body_end <= target < handler
                         and target in by_offset and by_offset[target].opname == "NOP"):
                     candidates.append(target)
+        # A candidate inside a still-open conditional is not the normal
+        # continuation: a `break` ending an `if` in the body leaves its
+        # NOP at the body end, before the `if` rejoins, and writing the
+        # clauses there puts them inside the `if` (#451). The rejoin
+        # itself, where the conditional jump lands, stays a candidate.
+        def _inside_open_conditional(cand):
+            return any(
+                body_start <= ins.offset < cand
+                and ("POP_JUMP" in ins.opname or "JUMP_IF" in ins.opname)
+                and isinstance(self._get_jump_target(ins), int)
+                and self._get_jump_target(ins) > cand
+                for ins in self.instructions)
+
+        candidates = [c for c in candidates if not _inside_open_conditional(c)]
         body = [ins for ins in self.instructions if body_start <= ins.offset < body_end]
         falls = bool(body) and not body[-1].opname.startswith(
             ("RETURN_", "JUMP", "POP_JUMP", "RAISE", "RERAISE"))
+        falls = falls and not _inside_open_conditional(body_end)
         if candidates:
             candidate = min(candidates)
         elif (falls and body_end < handler and body_end in by_offset

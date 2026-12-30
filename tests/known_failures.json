@@ -64,6 +64,22 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a conditional break or continue inside a try with a pass finally renders invalid syntax or loses an iteration",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_if_inside_a_try_with_a_pass_finally",
+        "tests/test_try_exits.py::TestTryExits::test_break_if_inside_a_try_in_a_while_with_a_pass_finally",
+        "tests/test_try_exits.py::TestTryExits::test_continue_if_inside_a_try_with_a_pass_finally_and_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an expression exception-type clause in a loop try after an earlier try renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_an_expression_clause_loop"
+      ]
     }
   ],
   "3.10": [
@@ -121,6 +137,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_fallthrough_try_inside_an_enclosing_try"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
     }
   ],
   "3.11": [
@@ -143,6 +166,20 @@
       "reason": "an inner fallthrough try inside an enclosing try renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_fallthrough_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
       ]
     }
   ],
@@ -174,6 +211,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
     }
   ],
   "3.13": [
@@ -196,6 +247,20 @@
       "reason": "an enclosing except* clause is dropped",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
     }
   ],
@@ -221,6 +286,27 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
     }
   ],
   "3.15": [
@@ -244,6 +330,27 @@
       "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
     }
   ]
