@@ -124,7 +124,8 @@ class TestDecompilerDispatch(unittest.TestCase):
         self.assertEqual(v(3571), "3.13")
         self.assertEqual(v(3627), "3.14")
         self.assertEqual(v(3666), "3.15")
-        self.assertEqual(v(3700), "3.16+")
+        self.assertEqual(v(3710), "3.16")
+        self.assertEqual(v(3750), "3.17+")
 
 
 class TestMarshalParser(unittest.TestCase):

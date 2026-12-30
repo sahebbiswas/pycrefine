@@ -979,5 +979,18 @@
         "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true"
       ]
     }
+  ],
+  "3.16": [
+    {
+      "issue": 448,
+      "reason": "3.16 alpha compiler folds starred empty set displays (boundary erased in bytecode) and try-handler continue shape not reconstructed yet",
+      "tests": [
+        "tests/test_basic.py::TestStarredSetDisplay::test_leading_set_keeps_construction_boundary",
+        "tests/test_basic.py::TestStarredSetDisplay::test_nested_unhashable_display_stays_starred",
+        "tests/test_basic.py::TestStarredSetDisplay::test_same_behavior",
+        "tests/test_basic.py::TestStarredSetDisplay::test_source_keeps_the_displays",
+        "tests/test_try_exits.py::TestTryExits::test_handler_continue_in_a_while_true_opening_with_a_try"
+      ]
+    }
   ]
 }

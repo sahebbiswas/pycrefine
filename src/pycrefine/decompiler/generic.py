@@ -1006,6 +1006,23 @@ class DecompilerGeneric(DecompilerBase):
         *index_at* maps an instruction's offset to its index.
         """
         instrs = self.instructions
+        if k + 1 < len(instrs) and instrs[k + 1].opname == "SEND":
+            # 3.16 alpha: no PUSH_NULL + sent None before SEND
+            second = instrs[k + 1]
+            end = index_at.get(self._get_jump_target(second))
+            if end is None or end <= k + 1:
+                return None
+            last = end - 2 if instrs[end - 1].opname == "CLEANUP_THROW" else end - 1
+            if last <= k + 1 or instrs[last].opname != "JUMP_BACKWARD_NO_INTERRUPT":
+                return None
+            gone = set(range(k + 1, end))
+            released = {second.offset}
+            if instrs[end].opname == "END_SEND":
+                gone.add(end)
+                end += 1
+            if end < len(instrs):
+                released.add(instrs[end].offset)
+            return gone, released
         if k + 2 >= len(instrs) or instrs[k + 1].opname != "LOAD_CONST" or instrs[k + 1].argval is not None:
             return None
         second = instrs[k + 2]
@@ -3349,7 +3366,8 @@ class DecompilerGeneric(DecompilerBase):
         return self._eval_ternary_branch(instrs)
 
     _SHORT_CIRCUIT_WORDS = {"JUMP_IF_TRUE_OR_POP": "or", "JUMP_IF_FALSE_OR_POP": "and",
-                            "POP_JUMP_IF_TRUE": "or", "POP_JUMP_IF_FALSE": "and"}
+                            "POP_JUMP_IF_TRUE": "or", "POP_JUMP_IF_FALSE": "and",
+                            "POP_JUMP_IF_NOT_NONE": "??"}
 
     def _short_circuit_at(self, instrs: list, i: int) -> Optional[Tuple[str, int, int]]:
         """
@@ -3367,12 +3385,14 @@ class DecompilerGeneric(DecompilerBase):
         j = i + 1
         while j < len(instrs) and instrs[j].opname in ("TO_BOOL", "NOT_TAKEN", "CACHE"):
             j += 1
-        if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE"):
+        if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE", "POP_JUMP_IF_NOT_NONE"):
             return None
         k = j + 1
         while k < len(instrs) and instrs[k].opname in ("NOT_TAKEN", "CACHE"):
             k += 1
         if k >= len(instrs) or instrs[k].opname != "POP_TOP":
+            return None
+        if instrs[j].opname == "POP_JUMP_IF_NOT_NONE" and not self._supports("none_coalescing"):
             return None
         return self._SHORT_CIRCUIT_WORDS[instrs[j].opname], self._get_jump_target(instrs[j]), k + 1
 
@@ -11350,7 +11370,7 @@ class DecompilerGeneric(DecompilerBase):
                 j = k + 1
                 while j < len(instrs) and instrs[j].opname in skip:
                     j += 1
-                if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE"):
+                if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE", "POP_JUMP_IF_NOT_NONE"):
                     continue
                 m = j + 1
                 while m < len(instrs) and instrs[m].opname in skip:
@@ -11362,7 +11382,9 @@ class DecompilerGeneric(DecompilerBase):
                     target = self._unthread_return(by_offset, instrs[m].offset, target)
                 if not isinstance(target, int) or target <= ins.offset or is_chain_cleanup(target):
                     continue
-                op = "and" if instrs[j].opname == "POP_JUMP_IF_FALSE" else "or"
+                op = {"POP_JUMP_IF_FALSE": "and", "POP_JUMP_IF_TRUE": "or", "POP_JUMP_IF_NOT_NONE": "??"}[instrs[j].opname]
+                if op == "??" and not self._supports("none_coalescing"):
+                    continue
                 resume = instrs[m + 1].offset if m + 1 < len(instrs) else instrs[m].offset + 2
                 self.prescan.boolop_copy[ins.offset] = (op, target, resume)
 

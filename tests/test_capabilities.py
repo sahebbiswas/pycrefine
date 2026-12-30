@@ -16,22 +16,24 @@ SUPPORTED = [row.version for row in VERSIONS if row.reconstructable]
 
 # capability -> the versions (of those the decompiler rebuilds) that have it
 EXPECTED = {
-    "anext_opcode": [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14), (3, 15)],
+    "anext_opcode": [(3, 10), (3, 11), (3, 12), (3, 13), (3, 14), (3, 15), (3, 16)],
     "normalised_block_stack": [(3, 10)],
     "loop_condition_copy": [(3, 10), (3, 11)],
-    "exception_table": [(3, 11), (3, 12), (3, 13), (3, 14), (3, 15)],
-    "null_sentinels": [(3, 11), (3, 12), (3, 13), (3, 14), (3, 15)],
-    "cold_handlers": [(3, 12), (3, 13), (3, 14), (3, 15)],
-    "chain_comparison_values": [(3, 12), (3, 13), (3, 14), (3, 15)],
-    "dedented_docstrings": [(3, 13), (3, 14), (3, 15)],
-    "separate_iterator_pop": [(3, 13), (3, 14), (3, 15)],
-    "lazy_annotations": [(3, 14), (3, 15)],
-    "docstring_flag": [(3, 14), (3, 15)],
-    "loop_head_condition": [(3, 9), (3, 14), (3, 15)],
-    "virtual_iterators": [(3, 15)],
-    "delegated_virtual_iterators": [(3, 15)],
-    "extended_common_constants": [(3, 15)],
-    "lazy_import_flag": [(3, 15)],
+    "exception_table": [(3, 11), (3, 12), (3, 13), (3, 14), (3, 15), (3, 16)],
+    "null_sentinels": [(3, 11), (3, 12), (3, 13), (3, 14), (3, 15), (3, 16)],
+    "cold_handlers": [(3, 12), (3, 13), (3, 14), (3, 15), (3, 16)],
+    "chain_comparison_values": [(3, 12), (3, 13), (3, 14), (3, 15), (3, 16)],
+    "dedented_docstrings": [(3, 13), (3, 14), (3, 15), (3, 16)],
+    "separate_iterator_pop": [(3, 13), (3, 14), (3, 15), (3, 16)],
+    "lazy_annotations": [(3, 14), (3, 15), (3, 16)],
+    "docstring_flag": [(3, 14), (3, 15), (3, 16)],
+    "loop_head_condition": [(3, 9), (3, 14), (3, 15), (3, 16)],
+    "virtual_iterators": [(3, 15), (3, 16)],
+    "delegated_virtual_iterators": [(3, 15), (3, 16)],
+    "extended_common_constants": [(3, 15), (3, 16)],
+    "lazy_import_flag": [(3, 15), (3, 16)],
+    "none_coalescing": [(3, 16)],
+    "delete_via_store": [(3, 16)],
 }
 
 

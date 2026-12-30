@@ -176,6 +176,36 @@ class DecompilerBase:
             # 3.15 keeps two stack items per loop iterator; spell the slot
             # counts and the <genexpr> prologue the one-item way (#415).
             self.instructions = normalise_virtual_iterators(self.instructions)
+        if self._supports("delete_via_store"):
+            # 3.16 alpha: `del x` is PUSH_NULL; STORE_* (DELETE_* removed);
+            # spell it the old way. Except-as cleanup then reads e=None; del e.
+            out = []
+            for ins in self.instructions:
+                if ins.opname == "PUSH_NULL":
+                    out.append(ins)
+                    continue
+                if ins.opname == "CALL_INTRINSIC_2" and ins.arg == 6:
+                    from dataclasses import replace as _replace
+                    out.append(_replace(ins, opname="SET_ADD", opcode=-1, arg=1, argval=1, argrepr=""))
+                    continue
+                if ins.opname == "STORE_ATTR":
+                    # del o.p.q: PUSH_NULL; <load o.p>; STORE_ATTR q
+                    j = len(out) - 1
+                    while j >= 0 and (out[j].opname.startswith(("LOAD_", "COPY", "BINARY_", "UNARY_")) or out[j].opname in ("COMPARE_OP", "TO_BOOL", "CONTAINS_OP", "IS_OP")):
+                        j -= 1
+                    if j >= 0 and out[j].opname == "PUSH_NULL":
+                        from dataclasses import replace as _replace
+                        del out[j]
+                        out.append(_replace(ins, opname="DELETE_ATTR", opcode=-1))
+                        continue
+                if out and out[-1].opname == "PUSH_NULL" and ins.opname in (
+                        "STORE_FAST", "STORE_NAME", "STORE_GLOBAL", "STORE_DEREF"):
+                    out.pop()
+                    from dataclasses import replace as _replace
+                    out.append(_replace(ins, opname="DELETE_" + ins.opname[6:], opcode=-1))
+                    continue
+                out.append(ins)
+            self.instructions = out
         if self._supports("delegated_virtual_iterators"):
             # 3.15 keeps two stack items for a delegated iterator too; spell
             # yield from / await / async for the one-item way (#416).
