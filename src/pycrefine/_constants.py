@@ -132,6 +132,7 @@ _EXC_TYPE_EXPR_OPS = _TRY_LOAD_OPS | frozenset({
     # and the call forms of the versions that have them
     "BUILD_MAP", "BUILD_SET", "BUILD_SLICE", "LIST_TO_TUPLE", "CALL_INTRINSIC_1",
     "PRECALL", "GET_ITER", "SET_UPDATE", "DICT_UPDATE", "MAP_ADD", "SET_ADD",
+    "CALL_FUNCTION_KW", "CALL_KW", "LIST_APPEND", "DICT_MERGE", "BUILD_CONST_KEY_MAP",
 })
 
 

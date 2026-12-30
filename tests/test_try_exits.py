@@ -1036,10 +1036,14 @@ class TestTryExits(unittest.TestCase):
         # can take: a dict/set display, a starred tuple, a call.
         for clause in ("{1: IndexError}[1]", "{IndexError}.pop()", "(*xs[1:],)",
                        "(*(0, IndexError)[1:],)", "(lambda: IndexError)()",
-                       "next(e for e in (IndexError,))"):
-            self.assert_same("    out = []\n    try:\n        out.append(xs[0])\n"
+                       "next(e for e in (IndexError,))",
+                       "(lambda *a, **k: IndexError)(1, x=2)",
+                       "(*(IndexError,), KeyError)"):
+            # xs[stop] with stop=2 raises while xs[1:] still holds the
+            # type, so the starred-tuple handler is actually reached.
+            self.assert_same("    out = []\n    try:\n        out.append(xs[stop])\n"
                              f"    except {clause}:\n        out.append('h')\n    return out\n",
-                             ([5, IndexError], 0), ([], 0))
+                             ([5, IndexError], 0), ([5, IndexError], 2), ([], 0))
 
     def test_except_type_jump_expression(self):
         # A clause type whose expression contains a jump or a store is not
@@ -1058,6 +1062,58 @@ class TestTryExits(unittest.TestCase):
                          ([], 0))
         self.assert_same("    try:\n        pass\n    except* ValueError as eg:\n        pass\n    return 7\n",
                          ([], 0))
+
+    def test_return_through_a_finally_copy_in_a_while(self):
+        # The finally copy separates the protected range from the
+        # body's return, so the handler's continue was not recognised
+        # as the loop's only back-edge (#451).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            return xs[n - 1]\n"
+                         "        except IndexError:\n            continue\n"
+                         "        finally:\n            out.append('f')\n            out.append('g')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0))
+
+    def test_conditional_return_through_a_finally_copy(self):
+        # A conditional return in the try body must not move the merge
+        # past the finally copy the fallthrough path runs (#451).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            if xs:\n                return xs[0]\n"
+                         "            out.append('no')\n"
+                         "        except IndexError:\n            continue\n"
+                         "        finally:\n            out.append('f')\n            out.append('g')\n"
+                         "        out.append('tail')\n    return out\n",
+                         ([], 0), ([9], 0))
+
+    def test_return_through_a_finally_copy_handler_breaks(self):
+        # The handler-break form loses the finally body (#449).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            return xs[n - 1]\n"
+                         "        except IndexError:\n            break\n"
+                         "        finally:\n            out.append('f')\n            out.append('g')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([9], 0))
+
+    def test_empty_finally_handler_continue_with_a_tail(self):
+        # An empty finally with a handler continue and a tail after
+        # the try renders invalid syntax or loses the tail (#449).
+        self.assert_same("    out = []\n    try:\n        for x in xs:\n"
+                         "            try:\n                out.append(1 // x)\n"
+                         "            except ZeroDivisionError:\n                continue\n"
+                         "            finally:\n                pass\n"
+                         "            out.append('tail')\n"
+                         "    except ValueError:\n        pass\n    return out\n",
+                         ([0, 2], 0), ([2], 0))
+
+    def test_empty_finally_in_a_for_inside_a_try(self):
+        # The empty finally's epilogue NOP opened another try, leaving
+        # the outer try without a clause (#451); 3.9/3.10 still do.
+        self.assert_same("    out = []\n    try:\n        for x in xs:\n"
+                         "            try:\n                return 1 // x\n"
+                         "            except ZeroDivisionError:\n                out.append('h')\n"
+                         "            finally:\n                pass\n"
+                         "    except ValueError:\n        pass\n    return out\n",
+                         ([0, 0], 0), ([2], 0))
 
     def test_nested_try_rejoin_in_a_while_true(self):
         # 3.9 read the inner try's rejoin as a second loop's exit and

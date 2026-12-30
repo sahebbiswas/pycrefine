@@ -32,13 +32,6 @@
     },
     {
       "issue": 449,
-      "reason": "a tail after a try ending in break inside nested while True loops renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
-      ]
-    },
-    {
-      "issue": 449,
       "reason": "three nested while True loops with no statement between merge into two loops",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_triple_nested_while_true_loops"
@@ -83,9 +76,16 @@
     },
     {
       "issue": 449,
-      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "reason": "an empty finally in a for loop inside a try opens another try, leaving the outer try without a clause",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_in_a_for_inside_a_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     }
   ],
@@ -126,13 +126,6 @@
     },
     {
       "issue": 449,
-      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
-      ]
-    },
-    {
-      "issue": 449,
       "reason": "an inner except/finally inside the loop try, with an earlier try, renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_inside_the_loop_try"
@@ -165,6 +158,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally in a for loop inside a try opens another try, leaving the outer try without a clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_in_a_for_inside_a_try"
+      ]
     }
   ],
   "3.11": [
@@ -173,13 +173,6 @@
       "reason": "a tail after a try ending in break inside nested while True loops renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
       ]
     },
     {
@@ -222,6 +215,13 @@
       "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     }
   ],
@@ -302,6 +302,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
     }
   ],
   "3.13": [
@@ -373,6 +387,20 @@
       "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     }
   ],
@@ -454,6 +482,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
     }
   ],
   "3.15": [
@@ -533,6 +575,20 @@
       "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a body return through a finally copy whose handler breaks loses the finally body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_return_through_a_finally_copy_handler_breaks"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
       ]
     }
   ]

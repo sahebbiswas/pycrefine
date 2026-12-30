@@ -4033,6 +4033,39 @@ class DecompilerGeneric(DecompilerBase):
                 return block
         return None
 
+    def _finally_copy_return(self, x, entry) -> bool:
+        """Whether RETURN *x* follows entry's protected range through a finally copy.
+
+        The copy between the range end and the return is verified
+        against the same finally body inlined in a handler wrapper
+        (`PUSH_EXC_INFO`, the copy, `RERAISE`), so a tail after the
+        try is not mistaken for it (#451).
+        """
+        if entry.lasti or not x.opname.startswith("RETURN_") or x.offset <= entry.end + 4:
+            return False
+        instrs = self.instructions
+        seg = [i for i in instrs if entry.end <= i.offset < x.offset
+               and i.opname not in ("CACHE", "NOP")]
+        if not seg or any("JUMP" in i.opname or i.opname in (
+                "PUSH_EXC_INFO", "CHECK_EXC_MATCH", "RERAISE") for i in seg):
+            return False
+        def sig_of(i):
+            # Copies may borrow loads the original does not (3.14).
+            name = i.opname.replace("_BORROW", "")
+            return (name, i.argrepr if name == "LOAD_CONST" else "")
+        sig = [sig_of(i) for i in seg]
+        for k, ins in enumerate(instrs):
+            if ins.opname != "PUSH_EXC_INFO":
+                continue
+            cand = [i for i in instrs[k + 1:k + 1 + len(seg) + 8]
+                    if i.opname not in ("CACHE", "NOP")][:len(seg)]
+            if [sig_of(i) for i in cand] != sig:
+                continue
+            after = instrs[k + 1 + len(seg):k + 3 + len(seg)]
+            if any(i.opname == "RERAISE" for i in after):
+                return True
+        return False
+
     def _exit_block_after(self, idx: int) -> Optional[Tuple[int, List[int]]]:
         """
         3.12+: the loop-exit `return` placed inside the loop's own range.
@@ -4082,7 +4115,9 @@ class DecompilerGeneric(DecompilerBase):
                     if pei is not None:
                         cand = [x for x in instrs if t <= x.offset < pei]
                         if cand and cand[-1].opname.startswith("RETURN_") and not any(
-                                "JUMP" in x.opname for x in cand):
+                                "JUMP" in x.opname or x.opname in (
+                                    "RERAISE", "RAISE_VARARGS", "POP_EXCEPT")
+                                for x in cand):
                             block = [x.offset for x in cand]
                 # (a jump of the condition itself, such as a conditional expression's, leads elsewhere:
                 # the exit is the jump whose `return` block comes right before the handlers)
@@ -4095,8 +4130,8 @@ class DecompilerGeneric(DecompilerBase):
                              or ("JUMP" in x.opname
                                  and isinstance(self._get_jump_target(x), int)
                                  and self._get_jump_target(x) > jb.offset))
-                        and any(e.start <= x.offset <= e.end + 4 and not e.lasti
-                                and e.start > ins.offset for e in entries)
+                        and any(not e.lasti and e.start > ins.offset and (e.start <= x.offset <= e.end + 4
+                                or self._finally_copy_return(x, e)) for e in entries)
                         for x in instrs)
                     if not entries or body_leaves:
                         return t, block
@@ -4447,7 +4482,8 @@ class DecompilerGeneric(DecompilerBase):
                                      and isinstance(self._get_jump_target(x), int)
                                      and self._get_jump_target(x) > jb.offset))
                             and (not self._exception_entries()
-                                 or any(e.start <= x.offset <= e.end + 4 and not e.lasti
+                                 or any(not e.lasti and (e.start <= x.offset <= e.end + 4
+                                        or self._finally_copy_return(x, e))
                                         for e in self._exception_entries() or []))
                             for x in instrs))
         entries = self._exception_entries() or []
@@ -5062,7 +5098,16 @@ class DecompilerGeneric(DecompilerBase):
             # start of a try-covered range.
             next_off = ins.offset + 2
             if _try_covered_starts:
-                if next_off in _try_covered_starts and ins.offset not in _with_body_nops:
+                # An empty `finally` epilogue NOP is followed by the loop's
+                # back-edge, which an enclosing range covers; it opens no
+                # try (#451).
+                nxt = next((x for x in instrs if x.offset == next_off), None)
+                after = next((x for x in instrs if x.offset > next_off), None)
+                epilogue = nxt is not None and (self._is_backward_instruction(nxt)
+                        or (nxt.opname == "POP_BLOCK" and after is not None
+                            and self._is_backward_instruction(after)))
+                if next_off in _try_covered_starts and ins.offset not in _with_body_nops \
+                        and not epilogue:
                     self.prescan.try_nop_offsets.add(ins.offset)
             else:
                 # Fallback heuristic: NOP is a try-entry if the next instruction
@@ -6304,6 +6349,15 @@ class DecompilerGeneric(DecompilerBase):
                 self.prescan.finally_merge_offsets.add(after_return)
                 body_end_by_target[handler] = after_return
                 found.add(handler)
+            elif after_return is not None and after_return < handler:
+                # The body returns through the copy, with code after the
+                # loop between the return and the handlers: the clauses
+                # are written after the return, copies suppressed (#451).
+                self._suppress_copies(copies)
+                self.prescan.exit_only_finally[after_return] = owner
+                self.prescan.finally_merge_offsets.add(after_return)
+                body_end_by_target[handler] = after_return
+                found.add(handler)
             elif (label if label is not None else instrs[idx].offset) not in self.prescan.finally_merge_offsets \
                     and after_return is None:
                 # no handler rejoins the normal path, which goes into the `finally` body
@@ -7121,7 +7175,12 @@ class DecompilerGeneric(DecompilerBase):
         for ins in self.instructions:
             if ins.opname == "FOR_ITER" and inner < ins.offset < at < self._get_jump_target(ins):
                 return None
-        return self._loop_end_after(inner)
+        end = self._loop_end_after(inner)
+        # Nested `while True:` loops sharing a head (3.9) record both
+        # loop ends; a handler exit targets the inner one (#451).
+        dup = [e for ends in self.prescan.duplicate_while_ends.values()
+               for e in ends if inner <= at < e <= end]
+        return min(dup) if dup else end
 
     def _handlers_end_index(self, start: int) -> Optional[int]:
         """
