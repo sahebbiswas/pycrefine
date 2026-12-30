@@ -357,13 +357,6 @@
     },
     {
       "issue": 449,
-      "reason": "an earlier try immediately before the loop renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
-      ]
-    },
-    {
-      "issue": 449,
       "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
@@ -483,13 +476,6 @@
     }
   ],
   "3.13": [
-    {
-      "issue": 449,
-      "reason": "an earlier try immediately before the loop renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
-      ]
-    },
     {
       "issue": 449,
       "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
@@ -621,13 +607,6 @@
     },
     {
       "issue": 449,
-      "reason": "an earlier try immediately before the loop renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
-      ]
-    },
-    {
-      "issue": 449,
       "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
@@ -739,13 +718,6 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "an earlier try immediately before the loop renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
       ]
     },
     {

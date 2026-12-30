@@ -4705,7 +4705,11 @@ class DecompilerGeneric(DecompilerBase):
                 # `while` re-enters at the condition, as `continue` does): that jump
                 # is not the closing back-edge unless it is the only one (#382).
                 if self._is_handler_exit_back_jump(k):
-                    handler_last = k
+                    # A preceding try's clause rejoining at this head is
+                    # not an edge of the loop at all (#451).
+                    if not self._handler_jump_rejoins_before_loop(
+                            ins.offset, self._get_jump_target(ins)):
+                        handler_last = k
                 else:
                     last = k
         if last is not None and handler_last is not None and last < handler_last \
@@ -5149,6 +5153,21 @@ class DecompilerGeneric(DecompilerBase):
                                for ins2 in instrs):
                             self.prescan.try_nop_offsets.add(ins.offset)
 
+    def _handler_jump_rejoins_before_loop(self, jump_off: int, target: int) -> bool:
+        """Whether handler jump *jump_off* to loop head *target* rejoins code after a preceding try.
+
+        A try that ends where the loop begins leaves its clauses by a jump
+        to the loop head (the loop NOP on 3.12+): that is the try's merge
+        label, not an `except E: continue` of a try inside the loop, whose
+        protected range starts after the head (#451).
+        """
+        entries = self._exception_entries() or []
+        head = next((ins.offset for ins in reversed(self.instructions)
+                     if ins.offset <= jump_off and ins.opname == "PUSH_EXC_INFO"), None)
+        ranges = [e for e in entries if e.target == head and not e.lasti]
+        return bool(ranges) and min(e.start for e in ranges) < target \
+            and max(e.end for e in ranges) <= target
+
     def _find_finally_merge_labels(self):
         """Find the labels where the handlers of a try, and its inline `finally` body, are written in source order."""
         instrs = self.instructions
@@ -5170,6 +5189,7 @@ class DecompilerGeneric(DecompilerBase):
         # Opcodes that appear in exception-handler cleanup just before the JB
         from collections import Counter
         jb_targets: Counter = Counter()
+        jb_jumps: dict = {}
         for jb in instrs:
             if not self._is_backward_instruction(jb):
                 continue
@@ -5185,13 +5205,16 @@ class DecompilerGeneric(DecompilerBase):
             jb_idx = off2idx.get(jb.offset, -1)
             if self._handler_exit_before(jb_idx) and not self._is_with_cleanup_jump(instrs, jb_idx):
                 jb_targets[target] += 1
+                jb_jumps.setdefault(target, []).append(jb.offset)
 
         for target_off, count in jb_targets.items():
             if count >= 1 and target_off not in push_exc_offs:
                 t_idx = off2idx.get(target_off)
                 t_ins = instrs[t_idx] if t_idx is not None else None
                 if (t_ins and t_ins.is_jump_target and t_ins.opname not in _TRY_LOOP_HEADS
-                        and not self._is_while_head(target_off)):   # (`except E: continue` in a `while`)
+                        and (not self._is_while_head(target_off)
+                             or any(self._handler_jump_rejoins_before_loop(j, target_off)
+                                    for j in jb_jumps.get(target_off, [])))):   # (`except E: continue` in a `while`)
                     self.prescan.finally_merge_offsets.add(target_off)
                     if not self._has_exceptional_finally_copy(target_off):
                         # Handlers return to ordinary code after the `try`: there is
@@ -5248,7 +5271,8 @@ class DecompilerGeneric(DecompilerBase):
                 loop_heads = {ins.offset for ins in instrs if ins.opname == "FOR_ITER"}
                 loop_heads.update(self.prescan.while_header_targets.values())
 
-                if target in loop_heads or self._is_while_head(target):
+                if (target in loop_heads or self._is_while_head(target)) \
+                        and not self._handler_jump_rejoins_before_loop(jb.offset, target):
                     self.prescan.exc_handler_continue_offsets.add(jb.offset)
 
         # A jump out of a handler to the end of the `while` it is in, or past it (3.12 puts the code after the loop
@@ -5612,6 +5636,26 @@ class DecompilerGeneric(DecompilerBase):
                   if body_end <= ins.offset < handler
                   and ins.opname in ("JUMP_FORWARD", "JUMP_ABSOLUTE")}
         both = [t for t in rejoins if t in normal and t > handler]
+        if not both and not normal:
+            # The body leaves without a normal-path jump (it returns or
+            # raises), so only the clauses jump to the code after the
+            # try: that continuation, before the loop exit read as the
+            # merge, is where the clauses are written (#451). The
+            # handler cap still keeps the tail out of the clauses. Only
+            # an unconditional clause-exit jump counts: the conditional
+            # jumps between clauses land inside the handler (#345).
+            cap = self._inline_handler_cap(handler, handler)
+            start = next((k for k, ins in enumerate(self.instructions)
+                          if ins.offset == handler), None)
+            end = self._handlers_end_index(start) if start is not None else None
+            if start is not None and end is not None:
+                both = [self._get_jump_target(ins)
+                        for k, ins in enumerate(self.instructions[start:end], start)
+                        if ins.opname.startswith("JUMP")
+                        and any(x.opname == "POP_EXCEPT"
+                                for x in self.instructions[max(start, k - 4):k])
+                        and isinstance(self._get_jump_target(ins), int)
+                        and self._get_jump_target(ins) >= cap]
         if both and merge is not None and merge > min(both):
             loop_exits = {self._get_jump_target(ins) for ins in self.instructions
                           if ins.opname == "FOR_ITER"}

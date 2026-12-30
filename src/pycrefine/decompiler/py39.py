@@ -781,7 +781,7 @@ class Decompiler39(DecompilerGeneric):
                 break
             # Skip over ops that build the return expression
             if ("LOAD_" in op or op in
-                    ("POP_TOP", "RESUME", "NOP", "CACHE", "DUP_TOP", "ROT_THREE")):
+                    ("POP_TOP", "RESUME", "NOP", "CACHE", "DUP_TOP", "ROT_TWO", "ROT_THREE")):
                 look += 1
             else:
                 break
@@ -795,11 +795,20 @@ class Decompiler39(DecompilerGeneric):
                 # haven't been dispatched yet — evaluate them into a
                 # temporary mini-stack to get the actual return value.
                 mini_stack = list(self.stack)  # copy current state
+                cleanup_pops = 0
                 for mi in range(self.pc, ret_idx):
                     mi_instr = self.instructions[mi]
                     mi_op = mi_instr.opname
-                    if mi_op in ("RESUME", "NOP", "CACHE", "POP_TOP"):
-                        if mini_stack and mi_op == "POP_TOP":
+                    if mi_op in ("ROT_TWO", "ROT_THREE"):
+                        # A return leaving a `for` (or `with`) inside the
+                        # try swaps each untracked iterator/exit above the
+                        # value and pops it: on the tracked stack, which
+                        # holds only the value, the pair is a no-op (#451).
+                        cleanup_pops += 1
+                    elif mi_op in ("RESUME", "NOP", "CACHE", "POP_TOP"):
+                        if mi_op == "POP_TOP" and cleanup_pops:
+                            cleanup_pops -= 1
+                        elif mini_stack and mi_op == "POP_TOP":
                             mini_stack.pop()
                     elif "LOAD_CONST" == mi_op:
                         mini_stack.append(self._format_val(mi_instr.argval))

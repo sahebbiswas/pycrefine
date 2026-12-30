@@ -774,8 +774,8 @@ class TestTryExits(unittest.TestCase):
 
     def test_earlier_try_adjacent_to_the_loop(self):
         # No statement between the earlier try and the loop: its
-        # merge label is the loop head. 3.9 and 3.12-3.15 render
-        # invalid syntax (#449).
+        # merge label is the loop head. 3.9 renders invalid syntax
+        # (#449).
         self.assert_same("    m = 0\n    try:\n        len(xs)\n"
                          "    except ValueError:\n        pass\n"
                          "    while m < 3:\n        m += 1\n"
@@ -784,6 +784,54 @@ class TestTryExits(unittest.TestCase):
                          "        except KeyError:\n            continue\n"
                          "    return 0\n",
                          ([5], 0), ([], 0), ({}, 0), (None, 0))
+
+    def test_try_immediately_before_a_while_true_loop(self):
+        # The clauses rejoin at the loop head itself: that jump is the
+        # try's merge, not an `except: continue` (#451). The handler
+        # runs when stop is absent, so n starts from 10 there.
+        self.assert_same("    n = 0\n    try:\n        xs.remove(stop)\n"
+                         "    except ValueError:\n        n = 10\n"
+                         "    while True:\n        n += 1\n"
+                         "        if n >= 3:\n            break\n    return n\n",
+                         ([9], 9), ([1], 9))
+        self.assert_same("    n = 0\n    try:\n        xs.remove(stop)\n"
+                         "    except ValueError:\n        n = 10\n"
+                         "    except TypeError:\n        n = 20\n"
+                         "    while n < 3:\n        n += 1\n    return n\n",
+                         ([9], 9), ([1], 9), (None, 9))
+
+    def test_try_before_a_while_true_loop_inside_a_for(self):
+        # As above, nested: the clause must not become a `continue` of
+        # the for, which would skip the append after the while (#451).
+        self.assert_same("    out = []\n    for i in range(2):\n        n = 0\n"
+                         "        try:\n            xs.remove(stop)\n"
+                         "        except ValueError:\n            n = 10\n"
+                         "        while True:\n            n += 1\n"
+                         "            if n >= 3:\n                break\n"
+                         "        out.append(n)\n    return out\n",
+                         ([9, 9], 9), ([1], 9))
+
+    def test_return_in_a_try_with_a_tail_in_a_for(self):
+        # The body returns, so only the clause jumps to the tail: the
+        # tail is after the try, not inside it (#451).
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            return 10 // x\n"
+                         "        except ZeroDivisionError:\n            out.append('h')\n"
+                         "        out.append('t')\n    return out\n",
+                         ([0], 0), ([2], 0), ([0, 2], 0))
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            return 10 // x\n"
+                         "        except ZeroDivisionError:\n            out.append('h')\n"
+                         "        except ValueError:\n            out.append('v')\n"
+                         "        out.append('t')\n    return out\n",
+                         ([0], 0), ([2], 0))
+
+    def test_raise_in_a_try_with_a_tail_in_a_for(self):
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            raise ZeroDivisionError\n"
+                         "        except ZeroDivisionError:\n            out.append('h')\n"
+                         "        out.append('t')\n    return out\n",
+                         ([0], 0), ([2], 0))
 
     def test_earlier_try_before_continue_and_raise_clauses(self):
         # 3.12-3.15 emit the exit return between the clauses (#449).
