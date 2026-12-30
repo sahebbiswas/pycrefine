@@ -566,10 +566,12 @@ class DecompilerGeneric(DecompilerBase):
             return
         drop: Set[int] = set()
         for region in regions:
-            if not self._starts_except_handler(region[0]):
+            if not self._starts_except_handler(region[0]) or self._starts_except_star_handler(region[0]):
                 # The copy of a `finally` body for the exception path, not an `except`
                 # clause. The body also sits in the stream once for the normal path, and
-                # `try: pass` cannot raise, so the copy is simply not source code.
+                # `try: pass` cannot raise, so the copy is simply not source code. An
+                # `except*` clause of a `try: pass` is dropped the same way: it can
+                # never run, and the replay below cannot render it (#388).
                 drop.update(region)
                 continue
             nops = self._empty_try_nops(region[0])
@@ -612,6 +614,14 @@ class DecompilerGeneric(DecompilerBase):
             k += 1
         return k < len(instrs) and instrs[k].opname in (
             "CHECK_EXC_MATCH", "CHECK_EG_MATCH", "JUMP_IF_NOT_EXC_MATCH")
+
+    def _starts_except_star_handler(self, handler_idx: int) -> bool:
+        """Whether the PUSH_EXC_INFO at *handler_idx* starts an `except*` clause."""
+        instrs = self.instructions
+        k = handler_idx + 1
+        while k < len(instrs) and instrs[k].opname in self._EXCEPT_TYPE_OPS:
+            k += 1
+        return k < len(instrs) and instrs[k].opname == "CHECK_EG_MATCH"
 
     def _empty_try_finally_copy(self, nops: Tuple[int, ...]) -> Optional[range]:
         """
@@ -8076,6 +8086,15 @@ class DecompilerGeneric(DecompilerBase):
         ):
             self.stack.append("_exc_info")
             return  # defer header to CHECK_EXC_MATCH
+        # A type expression that does not start with a load (`except (0, E)[1]:`)
+        # is still a typed clause: defer when the expression ends at its match.
+        end = look
+        while end < len(self.instructions) and self.instructions[end].opname in _EXC_TYPE_EXPR_OPS:
+            end += 1
+        if look < end < len(self.instructions) and self.instructions[end].opname in (
+                "CHECK_EXC_MATCH", "JUMP_IF_NOT_EXC_MATCH"):
+            self.stack.append("_exc_info")
+            return  # defer header to the match
         # Bare except (no type check)
         self.indent_level = indent
         self._append_reconstructed("except:")

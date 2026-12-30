@@ -1018,6 +1018,93 @@ class TestTryExits(unittest.TestCase):
                          "    out.append('end')\n    return out\n",
                          ([1, 2, 3, 4, 5], 0))
 
+    def test_except_type_expression_not_starting_with_a_load(self):
+        # `except (0, E)[1]:` emitted a bare `except:` before the typed
+        # clause, which does not compile (#451).
+        self.assert_same("    try:\n        pass\n    except (0, IndexError)[1]:\n        pass\n    return 7\n",
+                         ([], 0))
+        self.assert_same("    out = []\n    try:\n        out.append(xs[0])\n"
+                         "    except (0, IndexError)[1]:\n        out.append('h')\n    return out\n",
+                         ([5], 0), ([], 0))
+        self.assert_same("    out = []\n    try:\n        out.append(xs[0])\n"
+                         "    except (0, IndexError)[1] as e:\n        out.append(type(e).__name__)\n    return out\n",
+                         ([5], 0), ([], 0))
+        # A bare clause in the same position stays bare.
+        self.assert_same("    try:\n        pass\n    except:\n        pass\n    return 7\n",
+                         ([], 0))
+        # The same recognition for the other expression forms a clause type
+        # can take: a dict/set display, a starred tuple, a call.
+        for clause in ("{1: IndexError}[1]", "{IndexError}.pop()", "(*xs[1:],)",
+                       "(*(0, IndexError)[1:],)", "(lambda: IndexError)()",
+                       "next(e for e in (IndexError,))"):
+            self.assert_same("    out = []\n    try:\n        out.append(xs[0])\n"
+                             f"    except {clause}:\n        out.append('h')\n    return out\n",
+                             ([5, IndexError], 0), ([], 0))
+
+    def test_except_type_jump_expression(self):
+        # A clause type whose expression contains a jump or a store is not
+        # recognised as a typed clause (#449).
+        for clause in ("(IndexError if stop else KeyError)", "(e := (0, IndexError)[1])",
+                       "IndexError or KeyError", "[IndexError for _ in (1,)][0]"):
+            self.assert_same("    out = []\n    try:\n        out.append(xs[0])\n"
+                             f"    except {clause}:\n        out.append('h')\n    return out\n",
+                             ([5], 0), ([], 0), ([], 1))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "except* needs 3.11+")
+    def test_empty_try_except_star(self):
+        # The unreachable `except*` of a `try: pass` replayed as a bare
+        # `except:` with `yield ?`, which does not compile (#451).
+        self.assert_same("    try:\n        pass\n    except* ValueError:\n        pass\n    return 7\n",
+                         ([], 0))
+        self.assert_same("    try:\n        pass\n    except* ValueError as eg:\n        pass\n    return 7\n",
+                         ([], 0))
+
+    def test_nested_try_rejoin_in_a_while_true(self):
+        # 3.9 read the inner try's rejoin as a second loop's exit and
+        # emitted two nested loops (#451); 3.12-3.15 put the tail after
+        # the outer try inside it (#449).
+        self.assert_same("    out = []\n    n = 0\n    while True:\n        n += 1\n"
+                         "        if n > 8:\n            return out\n"
+                         "        try:\n            if n == 1:\n                try:\n                    out.append(xs[0])\n"
+                         "                except IndexError:\n                    out.append('h')\n"
+                         "            else:\n                continue\n"
+                         "        except ValueError:\n            out.append('v')\n"
+                         "        if n >= 3:\n            break\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([5], 0))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "except* needs 3.11+")
+    def test_empty_try_except_star_binding_is_local(self):
+        # Dropping the unreachable `except*` loses the locality of its
+        # binding: `eg` reads as a global instead of unbound (#388).
+        self.assert_same("    try:\n        pass\n    except* ValueError as eg:\n        pass\n    return eg\n",
+                         ([], 0))
+
+    def test_break_in_a_clause_of_a_try_in_a_nested_while_true(self):
+        # The inner loop merges into the outer one, losing the clause's
+        # break (#449).
+        self.assert_same("    out = []\n    n = 0\n    while True:\n        while True:\n"
+                         "            n += 1\n            if n > 8:\n                return out\n"
+                         "            try:\n                out.append(xs[0])\n"
+                         "            except IndexError:\n                break\n"
+                         "            out.append('i')\n"
+                         "        out.append('o')\n        break\n"
+                         "    out.append('end')\n    return out\n",
+                         ([5], 0), ([], 0))
+
+    def test_nested_try_rejoin_with_a_finally(self):
+        # The finally form of the nested-try rejoin: the tail after the
+        # outer try is put inside it (#449).
+        self.assert_same("    out = []\n    n = 0\n    while True:\n        n += 1\n"
+                         "        if n > 8:\n            return out\n"
+                         "        try:\n            if n == 1:\n                try:\n                    out.append(xs[0])\n"
+                         "                except IndexError:\n                    out.append('h')\n"
+                         "            else:\n                continue\n"
+                         "        finally:\n            out.append('fin')\n"
+                         "        if n >= 3:\n            break\n"
+                         "    out.append('end')\n    return out\n",
+                         ([], 0), ([5], 0))
+
     def _nested_finally(self, clause, handlers=""):
         return ("    try:\n        if stop == 1:\n            raise ValueError\n        if stop == 2:\n            raise KeyError\n"
                 "    except ValueError:\n" + clause + handlers +

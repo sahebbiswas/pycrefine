@@ -128,6 +128,10 @@ _EXC_TYPE_EXPR_OPS = _TRY_LOAD_OPS | frozenset({
     "LIST_EXTEND", "MAKE_FUNCTION", "LOAD_CLOSURE", "COPY_FREE_VARS", "EXTENDED_ARG",
     "SWAP", "COPY", "LOAD_FAST_AND_CLEAR", "LOAD_LOCALS", "LOAD_SUPER_ATTR",
     "FORMAT_VALUE", "BUILD_STRING", "COMPARE_OP", "CONTAINS_OP", "IS_OP", "TO_BOOL",
+    # `{1: E}[1]`, `{E}.pop()`, `(*ERRORS,)`, a sliced tuple, a comprehension,
+    # and the call forms of the versions that have them
+    "BUILD_MAP", "BUILD_SET", "BUILD_SLICE", "LIST_TO_TUPLE", "CALL_INTRINSIC_1",
+    "PRECALL", "GET_ITER", "SET_UPDATE", "DICT_UPDATE", "MAP_ADD", "SET_ADD",
 })
 
 

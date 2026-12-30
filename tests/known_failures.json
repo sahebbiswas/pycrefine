@@ -76,9 +76,16 @@
     },
     {
       "issue": 449,
-      "reason": "an expression exception-type clause in a loop try after an earlier try renders invalid syntax",
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_an_expression_clause_loop"
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
       ]
     }
   ],
@@ -144,6 +151,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
     }
   ],
   "3.11": [
@@ -180,6 +201,27 @@
       "reason": "an enclosing except* clause is dropped",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
       ]
     }
   ],
@@ -225,6 +267,41 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
     }
   ],
   "3.13": [
@@ -261,6 +338,41 @@
       "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
       ]
     }
   ],
@@ -307,6 +419,41 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
     }
   ],
   "3.15": [
@@ -351,6 +498,41 @@
       "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
       ]
     }
   ]
