@@ -154,8 +154,9 @@ done
   merge, but does not link the pull request, so use the description. Use `Part of #N` or
   `Refs #N` for an issue the pull request only advances.
 - **Gaps you find along the way:** fix them in the same pull request when they share
-  its logic flow; batch related siblings you defer into one issue, not one issue per
-  shape. See [Reporting gaps](#reporting-gaps).
+  its root cause; batch deferred findings into one issue only when they share a root
+  cause, otherwise file a separate issue per finding. See
+  [Reporting gaps](#reporting-gaps).
 
 **Stacked pull requests.** A series of dependent changes can be opened as a stack: each
 branch starts from the previous one, and each pull request targets the previous branch
@@ -168,15 +169,18 @@ it targets `main`.
 ## Reporting gaps
 
 During development you will notice bugs, edge cases, missing features and documentation
-gaps outside the change you are making. Prefer fixing them in the same pull request:
-"unrelated" is narrow — a finding that shares the change's logic flow (the same
-reconstruction path, helper or classification machinery, even in a different construct
-or Python version) belongs in the pull request, with its own regression test, rather
-than becoming a deferred issue. Defer only what is genuinely separate, such as a
-finding in a completely different source location whose fix would be reviewed on its
-own. Record each deferred gap in the issue tracker instead of leaving it in a code
-comment or a pull request thread, batch related siblings into one issue instead of
-filing one issue per shape, and don't create duplicates:
+gaps outside the change you are making. Prefer fixing them in the same pull request
+when they share its root cause: a finding from the same underlying defect or mechanism
+(even in a different construct or Python version) belongs in the pull request, with
+its own regression test, rather than becoming a deferred issue. A distinct-root-cause
+finding may be deferred as its own issue even from the same logic flow or
+neighbourhood. Record each deferred gap in the issue tracker instead of leaving it in
+a code comment or a pull request thread. Batch deferred findings into one issue only
+when they share a root cause — the same underlying defect or mechanism, where one fix
+is expected to close all of them. Relatedness, the same logic flow or neighbourhood,
+the same construct, or discovery in the same pull request is not sufficient to batch;
+otherwise file a separate issue per finding (as a sub-issue of a parent tracker where
+useful for visibility, cross-linked). Don't create duplicates:
 
 1. **Search existing issues first.** Search open *and* closed issues for the construct
    (`match`, `with`, `finally`, …), the opcode, the Python version and the error message,
@@ -186,13 +190,13 @@ filing one issue per shape, and don't create duplicates:
    minimal reproduction (the source, the Python version that compiled it, and the
    `pycrefine` command), the actual and expected output, the pycrefine version or commit,
    and the pull request or issue where you found it.
-3. **If several findings are siblings** — related shapes assumed to originate from the
-   same logic flow, such as variants of one construct, the same gap on several Python
-   versions, or shapes a review of one fix uncovers in its neighbourhood — batch them
-   into **one** issue with a section per shape (reproduction, versions, actual vs
-   expected output), not one issue per shape. The same applies when adding to an
-   existing issue: sibling shapes go in as sections of that issue. Split a sibling out
-   only when its fix turns out to live in a completely different source location.
+3. **If several findings share a root cause** — the same underlying defect or
+   mechanism, where one fix is expected to close all of them, such as the same gap on
+   several Python versions — batch them into **one** issue with a section per shape
+   (reproduction, versions, actual vs expected output). The same applies when adding
+   to an existing issue covering that root cause. Findings that are merely related,
+   from the same logic flow or neighbourhood, or uncovered by the same review each get
+   their own issue.
 4. **If an issue is related but the gap is substantially different**, for example a fix
    in a completely different source location that would be reviewed separately, create
    a new issue and add it as a
@@ -205,7 +209,7 @@ filing one issue per shape, and don't create duplicates:
      (`3.12/3.14: try/except/else merges the else body into the try`);
    - **Problem**: what is wrong or missing, and where you found it;
    - a minimal reproduction with actual and expected output, for a bug (one per shape
-     when siblings are batched);
+     when findings are batched on a shared root cause);
    - **Scope** or **Options**, when there is more than one reasonable fix;
    - **Acceptance criteria** that a pull request can be checked against.
 6. **Link it from the pull request** with `Refs #N` (not `Closes #N`, which would close
