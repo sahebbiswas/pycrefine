@@ -56,7 +56,9 @@ class TestEvidenceVocabulary(unittest.TestCase):
         self.assertIn(ExitKind.RERAISE, evidence.exit_kinds())
         cleanups = evidence.edges_of(EdgeKind.CLEANUP)
         self.assertTrue(cleanups)  # every layout, SETUP_* included
-        self.assertTrue(all(e.exit_kind is ExitKind.RERAISE for e in cleanups))
+        # The transfer carries no exit kind: cleanup may suppress, return or
+        # raise instead; the handler's RERAISE instruction is its own exit edge.
+        self.assertTrue(all(e.exit_kind is None for e in cleanups))
 
     def test_a_loop_yields_a_back_edge_and_conditional_polarity(self):
         evidence = _evidence(
@@ -93,16 +95,88 @@ class TestEvidenceVocabulary(unittest.TestCase):
 
     @unittest.skipIf(sys.version_info < (3, 11), "except* is 3.11+")
     def test_an_except_star_handler_is_not_cleanup(self):
+        # A long type tuple puts CHECK_EG_MATCH beyond any fixed window; the
+        # transfer for the protected body itself must be EXCEPTION, selected
+        # by interval identity, not any EXCEPTION edge from a wrapper.
+        types = ", ".join("E%d" % i for i in range(14))
         evidence = _evidence(
-            "def f():\n    try:\n        g()\n    except* ValueError:\n        h()\n")
-        self.assertTrue(evidence.edges_of(EdgeKind.EXCEPTION))
+            "def f():\n    try:\n        g()\n    except* (%s):\n        h()\n" % types)
+        body = min(evidence.intervals, key=lambda interval: interval.start)
+        transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
+        self.assertIs(transfer.kind, EdgeKind.EXCEPTION)
 
-    def test_nested_try_intervals_nest_by_depth(self):
+    def test_nested_try_depth_is_the_layout_stack_depth(self):
+        # Depth is handler stack depth as encoded, not source nesting: the
+        # table gives the inner body only its innermost handler (depth 0),
+        # while the SETUP block stack nests it inside the outer block (1).
         evidence = _evidence(
             "def f():\n    try:\n        try:\n            g()\n"
             "        except ValueError:\n            h()\n"
             "    except TypeError:\n        i()\n")
-        self.assertTrue(any(i.depth >= 1 for i in evidence.intervals))
+        body = min(evidence.intervals, key=lambda interval: interval.start)
+        if sys.version_info >= (3, 11):
+            self.assertEqual(body.depth, 0)
+            self.assertTrue(any(i.depth >= 1 for i in evidence.intervals))
+        else:
+            inner = max(evidence.intervals, key=lambda interval: interval.depth)
+            self.assertEqual(inner.depth, 1)
+
+    def test_a_conditional_type_expression_is_not_cleanup(self):
+        # The type expression jumps inside the handler prologue; following it
+        # to the match op must not stop at that jump, on any layout.
+        for clause in ("except (ValueError if c else TypeError):",
+                       "except c and ValueError:"):
+            evidence = _evidence(
+                "def f(c):\n    try:\n        g()\n    %s\n        h()\n" % clause)
+            body = min(evidence.intervals, key=lambda interval: interval.start)
+            transfer = next(e for e in evidence.edges
+                            if e.interval_identity == body.identity)
+            self.assertIs(transfer.kind, EdgeKind.EXCEPTION, clause)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "except* is 3.11+")
+    def test_a_conditional_except_star_type_is_not_cleanup(self):
+        evidence = _evidence(
+            "def f(c):\n    try:\n        g()\n"
+            "    except* (ValueError if c else TypeError):\n        h()\n")
+        body = min(evidence.intervals, key=lambda interval: interval.start)
+        transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
+        self.assertIs(transfer.kind, EdgeKind.EXCEPTION)
+
+    def test_a_bare_except_handler_is_not_cleanup(self):
+        evidence = _evidence("def f():\n    try:\n        g()\n    except:\n        h()\n")
+        body = min(evidence.intervals, key=lambda interval: interval.start)
+        transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
+        self.assertIs(transfer.kind, EdgeKind.EXCEPTION)
+
+    def test_a_finally_containing_a_typed_except_is_cleanup(self):
+        evidence = _evidence(
+            "def f():\n    try:\n        g()\n    finally:\n"
+            "        try:\n            h()\n        except ValueError:\n            i()\n")
+        body = min(evidence.intervals, key=lambda interval: interval.start)
+        transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
+        self.assertIs(transfer.kind, EdgeKind.CLEANUP)
+        self.assertIsNone(transfer.exit_kind)
+
+    def test_a_branch_exit_splits_the_protected_range(self):
+        # On the SETUP layout the return branch pops the block while the
+        # other branch is still protected: two ranges, neither covering the
+        # return epilogue. The table layout encodes the same split.
+        evidence = _evidence(
+            "def f(c):\n    try:\n        if c:\n            return 1\n"
+            "        g()\n    except ValueError:\n        h()\n")
+        body = [i for i in evidence.intervals
+                if i.handler_target == min(evidence.intervals,
+                                           key=lambda interval: interval.start).handler_target]
+        self.assertGreaterEqual(len(body), 2)
+        self.assertTrue(all(i.start < i.end for i in body))
+
+    def test_a_loop_inside_a_try_keeps_following_code_protected(self):
+        evidence = _evidence(
+            "def f(xs):\n    try:\n        for x in xs:\n            g(x)\n"
+            "        h()\n    except ValueError:\n        i()\n")
+        body = min(evidence.intervals, key=lambda interval: interval.start)
+        transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
+        self.assertIs(transfer.kind, EdgeKind.EXCEPTION)
 
     def test_evidence_is_frozen_and_extraction_is_pure(self):
         source = "def f():\n    try:\n        g()\n    except ValueError:\n        raise\n"
