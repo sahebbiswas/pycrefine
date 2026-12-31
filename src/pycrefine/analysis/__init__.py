@@ -19,6 +19,7 @@ pass                           input                        result
 ``classify_handlers``          instructions, entries        :class:`HandlerClassification`
 ``extract_evidence``           instructions, entries        :class:`CodeEvidence` (shadow; #84/#120)
 ``build_cfg``                  instructions, entries        :class:`ControlFlowGraph` over the evidence (shadow; #81)
+``recover_loop_regions``       :class:`ControlFlowGraph`    :class:`RegionTree` of loops (shadow; #459/#460)
 =============================  ===========================  ============================================
 
 The decompiler methods that used to hold this logic (``_split_superinstructions``,
@@ -32,13 +33,18 @@ from .evidence import (CodeEvidence, EdgeKind, EvidenceEdge, ExitKind, IntervalS
                        ProtectedInterval, extract_evidence)
 from .exception_table import ExceptionTableEntry, parse_exception_table
 from .handlers import HandlerClassification, classify_handlers
+from .regions import (LoopExit, LoopRegion, RegionTree, recover_loop_regions,
+                      semantic_signature, validate_loop_regions)
 from .superinstructions import split_superinstructions
 from .virtual_iterators import normalise_delegated_virtual_iterators, normalise_virtual_iterators
 
 __all__ = ["BasicBlock", "BlockEdge", "COMMON_CONSTANT_NAMES", "COMMON_CONSTANT_VALUES",
            "CodeEvidence", "ControlFlowGraph", "EdgeKind",
            "EvidenceEdge", "ExceptionTableEntry", "ExitKind", "HandlerClassification",
-           "IntervalSource", "ProtectedInterval", "build_cfg", "cfg_from_evidence",
+           "IntervalSource", "LoopExit", "LoopRegion", "ProtectedInterval", "RegionTree",
+           "build_cfg", "cfg_from_evidence",
            "classify_handlers", "extract_evidence",
            "normalise_common_constants",
-           "normalise_delegated_virtual_iterators", "normalise_virtual_iterators", "parse_exception_table", "split_superinstructions"]
+           "normalise_delegated_virtual_iterators", "normalise_virtual_iterators", "parse_exception_table",
+           "recover_loop_regions", "semantic_signature", "split_superinstructions",
+           "validate_loop_regions"]
