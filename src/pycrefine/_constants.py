@@ -133,6 +133,10 @@ _EXC_TYPE_EXPR_OPS = _TRY_LOAD_OPS | frozenset({
     "BUILD_MAP", "BUILD_SET", "BUILD_SLICE", "LIST_TO_TUPLE", "CALL_INTRINSIC_1",
     "PRECALL", "GET_ITER", "SET_UPDATE", "DICT_UPDATE", "MAP_ADD", "SET_ADD",
     "CALL_FUNCTION_KW", "CALL_KW", "LIST_APPEND", "DICT_MERGE", "BUILD_CONST_KEY_MAP",
+    # the dedicated AssertionError loads: LOAD_ASSERTION_ERROR (3.9-3.13) and
+    # LOAD_COMMON_CONSTANT (3.14+, whose table holds AssertionError and
+    # NotImplementedError) can carry a clause type like any other load
+    "LOAD_ASSERTION_ERROR", "LOAD_COMMON_CONSTANT",
 })
 
 

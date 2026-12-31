@@ -113,13 +113,17 @@ class TestEvidenceVocabulary(unittest.TestCase):
             "def f():\n    try:\n        try:\n            g()\n"
             "        except ValueError:\n            h()\n"
             "    except TypeError:\n        i()\n")
-        body = min(evidence.intervals, key=lambda interval: interval.start)
+        # The inner body by identity, not by depth: it transfers to the
+        # first handler entry (the inner except), on every layout.
+        inner_target = min(i.handler_target for i in evidence.intervals)
+        body = min((i for i in evidence.intervals
+                    if i.handler_target == inner_target),
+                   key=lambda interval: interval.start)
         if sys.version_info >= (3, 11):
             self.assertEqual(body.depth, 0)
             self.assertTrue(any(i.depth >= 1 for i in evidence.intervals))
         else:
-            inner = max(evidence.intervals, key=lambda interval: interval.depth)
-            self.assertEqual(inner.depth, 1)
+            self.assertEqual(body.depth, 1)
 
     def test_a_conditional_type_expression_is_not_cleanup(self):
         # The type expression jumps inside the handler prologue; following it
@@ -177,6 +181,33 @@ class TestEvidenceVocabulary(unittest.TestCase):
         body = min(evidence.intervals, key=lambda interval: interval.start)
         transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
         self.assertIs(transfer.kind, EdgeKind.EXCEPTION)
+
+    def test_a_dedicated_assertion_load_is_not_cleanup(self):
+        # LOAD_ASSERTION_ERROR (3.9-3.13) and LOAD_COMMON_CONSTANT (3.14+,
+        # AssertionError/NotImplementedError in its table) can carry a
+        # clause type; a handler whose type load is one of them is a real
+        # except, not cleanup. The compiler spells the load LOAD_GLOBAL in
+        # a handler today, so rewrite that one instruction in the raw
+        # stream evidence consumes.
+        source = ("def f():\n    try:\n        g()\n"
+                  "    except AssertionError:\n        h()\n")
+        code = compile(source, "<t>", "exec")
+        fn = next(c for c in code.co_consts if hasattr(c, "co_code"))
+        instrs = [BytecodeInstruction(i.opcode, i.opname, i.arg, i.argval,
+                                      i.offset, i.starts_line, i.is_jump_target)
+                  for i in dis.get_instructions(fn)]
+        for opname in ("LOAD_ASSERTION_ERROR", "LOAD_COMMON_CONSTANT"):
+            rewritten = [dataclasses.replace(ins, opname=opname)
+                         if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+                         and ins.argval == "AssertionError" else ins
+                         for ins in instrs]
+            table = getattr(fn, "co_exceptiontable", b"")
+            evidence = extract_evidence(
+                rewritten, parse_exception_table(table) if table else ())
+            body = min(evidence.intervals, key=lambda interval: interval.start)
+            transfer = next(e for e in evidence.edges
+                            if e.interval_identity == body.identity)
+            self.assertIs(transfer.kind, EdgeKind.EXCEPTION, opname)
 
     def test_evidence_is_frozen_and_extraction_is_pure(self):
         source = "def f():\n    try:\n        g()\n    except ValueError:\n        raise\n"
