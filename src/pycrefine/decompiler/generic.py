@@ -5173,7 +5173,17 @@ class DecompilerGeneric(DecompilerBase):
             if ins.opname != "PUSH_EXC_INFO" or ins.offset > jump_off:
                 continue
             end = self._handlers_end_index(idx)
-            if end is None or jump_off < self.instructions[end].offset:
+            if end is not None:
+                bound = self.instructions[end].offset
+            else:
+                # A first or only bare `except:` has no re-raise or
+                # clean-up the scan above can bound it by; its clauses
+                # end at the clean-up entry the table names for it.
+                # Treating that span as unbounded lets a stale handler
+                # before a loop claim the loop's closing jump (#451).
+                bound = next((e.target for e in entries
+                              if e.start == ins.offset and e.lasti), None)
+            if bound is None or jump_off < bound:
                 containing.append(ins.offset)
         # Each POP_EXCEPT before the jump exits one containing handler, so
         # a jump leaving nested clauses is owned by the outermost of them.

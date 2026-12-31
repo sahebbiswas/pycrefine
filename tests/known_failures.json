@@ -151,6 +151,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except inside a while True renders invalid syntax on 3.9 and loses the loop on 3.10",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_inside_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
     }
   ],
   "3.10": [
@@ -286,6 +300,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except inside a while True renders invalid syntax on 3.9 and loses the loop on 3.10",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_inside_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
     }
   ],
   "3.11": [
@@ -393,6 +421,13 @@
       "reason": "a loop try inside a finally renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
       ]
     }
   ],
@@ -529,6 +564,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
     }
   ],
   "3.13": [
@@ -657,6 +699,13 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
     }
   ],
   "3.14": [
@@ -779,6 +828,20 @@
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
       ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except clause returning before a while True absorbs the loop into the try/else, invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true"
+      ]
     }
   ],
   "3.15": [
@@ -900,6 +963,20 @@
       "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except clause returning before a while True absorbs the loop into the try/else, invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true"
       ]
     }
   ]

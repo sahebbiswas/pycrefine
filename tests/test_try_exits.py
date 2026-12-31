@@ -848,6 +848,64 @@ class TestTryExits(unittest.TestCase):
                              "    return n\n",
                              ([], 0))
 
+    def test_bare_except_before_a_while_true(self):
+        # A first or only bare `except:` has no re-raise bounding its
+        # clauses; treating its span as unbounded let the stale handler
+        # claim the loop's closing jump, so the loop body rebuilt at the
+        # header's indentation on 3.10/3.11 (#451). The nested form was
+        # also invalid on 3.12.
+        self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                         "    except:\n        pass\n"
+                         "    while True:\n        n += 1\n        try:\n            xs[0]\n"
+                         "        except IndexError:\n            if n >= 3:\n                break\n"
+                         "    return n\n",
+                         ([], 0))
+        self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                         "    except IndexError:\n        try:\n            xs[0]\n"
+                         "        except:\n            pass\n"
+                         "    while True:\n        n += 1\n        try:\n            xs[0]\n"
+                         "        except IndexError:\n            if n >= 3:\n                break\n"
+                         "    return n\n",
+                         ([], 0))
+        self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                         "    except:\n        pass\n"
+                         "    else:\n        n = 1\n"
+                         "    while True:\n        n += 1\n        try:\n            xs[0]\n"
+                         "        except IndexError:\n            if n >= 4:\n                break\n"
+                         "    return n\n",
+                         ([], 0))
+
+    def test_bare_except_inside_a_while_true(self):
+        # Invalid syntax on 3.9, the loop is lost on 3.10 (#449).
+        self.assert_same("    n = 0\n    while True:\n        n += 1\n        try:\n"
+                         "            xs[0]\n"
+                         "        except:\n            if n >= 3:\n                break\n"
+                         "    return n\n",
+                         ([], 0))
+
+    def test_bare_except_before_a_loop_inside_a_clause(self):
+        # The loop inside the clause rebuilds wrongly on every version (#449).
+        self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                         "    except IndexError:\n        try:\n            xs[0]\n"
+                         "        except:\n            pass\n"
+                         "        while True:\n            n += 1\n            try:\n"
+                         "                xs[0]\n"
+                         "            except IndexError:\n"
+                         "                if n >= 3:\n                    break\n"
+                         "    return n\n",
+                         ([], 0), ([1], 0))
+
+    def test_bare_except_return_before_a_while_true(self):
+        # The loop is absorbed into the try/else on 3.12-3.15, invalid
+        # syntax on 3.14/3.15; a non-empty xs hangs the rebuilt loop on
+        # 3.12/3.13, so only the raising input is run here (#449).
+        self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                         "    except:\n        return -1\n"
+                         "    while True:\n        n += 1\n"
+                         "        if n >= 3:\n            break\n"
+                         "    return n\n",
+                         ([], 0))
+
     def test_clause_with_a_nested_finally_and_a_tail(self):
         # The nested finally's re-raise is not the outer clauses' end, so
         # the tail after the try is not inside it (#451).
