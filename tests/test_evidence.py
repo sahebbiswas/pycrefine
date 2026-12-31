@@ -165,22 +165,47 @@ class TestEvidenceVocabulary(unittest.TestCase):
         # On the SETUP layout the return branch pops the block while the
         # other branch is still protected: two ranges, neither covering the
         # return epilogue. The table layout encodes the same split.
-        evidence = _evidence(
-            "def f(c):\n    try:\n        if c:\n            return 1\n"
-            "        g()\n    except ValueError:\n        h()\n")
+        source = ("def f(c):\n    try:\n        if c:\n            return 1\n"
+                  "        g()\n    except ValueError:\n        h()\n")
+        evidence = _evidence(source)
         body = [i for i in evidence.intervals
                 if i.handler_target == min(evidence.intervals,
                                            key=lambda interval: interval.start).handler_target]
         self.assertGreaterEqual(len(body), 2)
         self.assertTrue(all(i.start < i.end for i in body))
+        # Coverage, not just shape: g() stays protected, the branch
+        # return epilogue is covered by no range serving this handler.
+        code = compile(source, "<t>", "exec")
+        fn = next(c for c in code.co_consts if hasattr(c, "co_code"))
+        instrs = list(dis.get_instructions(fn))
+        g_offset = next(i.offset for i in instrs
+                        if i.opname.startswith("LOAD_") and i.argval == "g")
+        return_offset = next(i.offset for i in instrs
+                             if i.opname.startswith("RETURN"))
+        self.assertTrue(any(i.start <= g_offset < i.end for i in body))
+        self.assertFalse(any(i.start <= return_offset < i.end for i in body))
 
     def test_a_loop_inside_a_try_keeps_following_code_protected(self):
-        evidence = _evidence(
-            "def f(xs):\n    try:\n        for x in xs:\n            g(x)\n"
-            "        h()\n    except ValueError:\n        i()\n")
+        source = ("def f(xs):\n    try:\n        for x in xs:\n"
+                  "            g(x)\n        h()\n"
+                  "    except ValueError:\n        i()\n")
+        evidence = _evidence(source)
         body = min(evidence.intervals, key=lambda interval: interval.start)
         transfer = next(e for e in evidence.edges if e.interval_identity == body.identity)
         self.assertIs(transfer.kind, EdgeKind.EXCEPTION)
+        self.assertEqual(transfer.target_offset, body.handler_target)
+        # The interval must actually cover the code after the loop, not
+        # merely classify its handler: truncating it at the loop exit
+        # would leave h() unprotected while the assertions above pass.
+        code = compile(source, "<t>", "exec")
+        fn = next(c for c in code.co_consts if hasattr(c, "co_code"))
+        h_offset = next(i.offset for i in dis.get_instructions(fn)
+                        if i.opname.startswith("LOAD_") and i.argval == "h")
+        # Split ranges group by handler_target; some range serving this
+        # handler must cover h().
+        self.assertTrue(any(i.start <= h_offset < i.end
+                            for i in evidence.intervals
+                            if i.handler_target == body.handler_target))
 
     def test_a_dedicated_assertion_load_is_not_cleanup(self):
         # LOAD_ASSERTION_ERROR (3.9-3.13) and LOAD_COMMON_CONSTANT (3.14+,
