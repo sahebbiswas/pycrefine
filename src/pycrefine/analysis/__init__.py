@@ -18,6 +18,7 @@ pass                           input                        result
 ``parse_exception_table``      ``co_exceptiontable``        list of :class:`ExceptionTableEntry` (3.11+)
 ``classify_handlers``          instructions, entries        :class:`HandlerClassification`
 ``extract_evidence``           instructions, entries        :class:`CodeEvidence` (shadow; #84/#120)
+``build_cfg``                  instructions, entries        :class:`ControlFlowGraph` over the evidence (shadow; #81)
 =============================  ===========================  ============================================
 
 The decompiler methods that used to hold this logic (``_split_superinstructions``,
@@ -25,6 +26,7 @@ The decompiler methods that used to hold this logic (``_split_superinstructions`
 ``PrescanState``. Passes that still depend on the decompiler's own state are listed in the
 roadmap (#117) and move here as that dependency is removed.
 """
+from .cfg import BasicBlock, BlockEdge, ControlFlowGraph, build_cfg, cfg_from_evidence
 from .common_constants import COMMON_CONSTANT_NAMES, COMMON_CONSTANT_VALUES, normalise_common_constants
 from .evidence import (CodeEvidence, EdgeKind, EvidenceEdge, ExitKind, IntervalSource,
                        ProtectedInterval, extract_evidence)
@@ -33,8 +35,10 @@ from .handlers import HandlerClassification, classify_handlers
 from .superinstructions import split_superinstructions
 from .virtual_iterators import normalise_delegated_virtual_iterators, normalise_virtual_iterators
 
-__all__ = ["COMMON_CONSTANT_NAMES", "COMMON_CONSTANT_VALUES", "CodeEvidence", "EdgeKind",
+__all__ = ["BasicBlock", "BlockEdge", "COMMON_CONSTANT_NAMES", "COMMON_CONSTANT_VALUES",
+           "CodeEvidence", "ControlFlowGraph", "EdgeKind",
            "EvidenceEdge", "ExceptionTableEntry", "ExitKind", "HandlerClassification",
-           "IntervalSource", "ProtectedInterval", "classify_handlers", "extract_evidence",
+           "IntervalSource", "ProtectedInterval", "build_cfg", "cfg_from_evidence",
+           "classify_handlers", "extract_evidence",
            "normalise_common_constants",
            "normalise_delegated_virtual_iterators", "normalise_virtual_iterators", "parse_exception_table", "split_superinstructions"]
