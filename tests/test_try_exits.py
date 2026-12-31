@@ -798,7 +798,7 @@ class TestTryExits(unittest.TestCase):
                          "    except ValueError:\n        n = 10\n"
                          "    except TypeError:\n        n = 20\n"
                          "    while n < 3:\n        n += 1\n    return n\n",
-                         ([9], 9), ([1], 9), (None, 9))
+                         ([9], 9), ([1], 9), (None, 9), ({9}, []))
 
     def test_try_before_a_while_true_loop_inside_a_for(self):
         # As above, nested: the clause must not become a `continue` of
@@ -825,6 +825,100 @@ class TestTryExits(unittest.TestCase):
                          "        except ValueError:\n            out.append('v')\n"
                          "        out.append('t')\n    return out\n",
                          ([0], 0), ([2], 0))
+
+    def test_preceding_clause_with_a_nested_try_before_a_while_true(self):
+        # The preceding clause's nested handler sits between the outer
+        # handler and its exit jump to the loop head; resolving the nearest
+        # handler rejects the rejoin (#451).
+        self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                         "    except IndexError:\n        try:\n            xs[1]\n"
+                         "        except IndexError:\n            pass\n"
+                         "    while True:\n        n += 1\n        try:\n            xs[0]\n"
+                         "        except IndexError:\n            if n >= 3:\n                break\n"
+                         "    return n\n",
+                         ([], 0))
+
+        for outer, inner in (("except IndexError as err:", "except IndexError:"),
+                             ("except IndexError:", "except IndexError as err:")):
+            self.assert_same("    n = 0\n    try:\n        xs[0]\n"
+                             "    " + outer + "\n        try:\n            xs[1]\n"
+                             "        " + inner + "\n            pass\n"
+                             "    while True:\n        n += 1\n        try:\n            xs[0]\n"
+                             "        except IndexError:\n            if n >= 3:\n                break\n"
+                             "    return n\n",
+                             ([], 0))
+
+    def test_clause_with_a_nested_finally_and_a_tail(self):
+        # The nested finally's re-raise is not the outer clauses' end, so
+        # the tail after the try is not inside it (#451).
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            return 10 // x\n"
+                         "        except ZeroDivisionError:\n            try:\n"
+                         "                out.append('h')\n            finally:\n"
+                         "                out.append('inner')\n"
+                         "        out.append('t')\n    return out\n",
+                         ([0], 0), ([2], 0))
+
+    def test_break_clause_beside_a_fallthrough_clause_at_a_while_end(self):
+        # 3.9 writes a `continue` between the clauses (#449); 3.12/3.13
+        # rendered the break clause as `pass` (#451).
+        self.assert_same("    out = []\n    while xs:\n        x = xs.pop()\n"
+                         "        try:\n            return 10 // x\n"
+                         "        except ZeroDivisionError:\n            break\n"
+                         "        except ValueError:\n            out.append('h')\n"
+                         "    return out\n",
+                         ([2, 0], 1), ([0, 2], 1))
+
+    def test_clause_rejoin_at_a_following_while_true_loop(self):
+        # A forward clause-exit jump to the following loop's head is the
+        # try's rejoin, not a `continue` (#451).
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            for y in (x, 2):\n                return 10 // y\n"
+                         "        except ZeroDivisionError:\n            pass\n"
+                         "        while True:\n            out.append('w')\n"
+                         "            if len(out) > 4:\n                break\n"
+                         "        out.append('z')\n    return out\n",
+                         ([0], 0), ([2], 0))
+
+    def test_break_clause_with_a_post_loop_tail(self):
+        # The break clause renders as `pass` on 3.12-3.15, invalid syntax on 3.9 (#449).
+        self.assert_same("    out = []\n    while xs:\n        x = xs.pop()\n"
+                         "        try:\n            return 10 // x\n"
+                         "        except ZeroDivisionError:\n            break\n"
+                         "        except ValueError:\n            out.append('h')\n"
+                         "    out.append('end')\n    return out\n",
+                         ([2, 0], 1), ([0, 2], 1))
+
+    def test_clause_with_nested_except_finally_and_a_tail(self):
+        # The tail is misplaced on 3.10/3.11 (#449).
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            return 10 // x\n"
+                         "        except ZeroDivisionError:\n            try:\n"
+                         "                out.append('h')\n"
+                         "            except ValueError:\n                out.append('v')\n"
+                         "            finally:\n                out.append('inner')\n"
+                         "        out.append('t')\n    return out\n",
+                         ([0], 0), ([2], 0))
+
+    def test_break_clause_rejoin_at_a_following_while_true_loop(self):
+        # A forward clause-exit jump to the following loop's head (#451).
+        self.assert_same("    out = []\n    for x in xs:\n        try:\n"
+                         "            for y in (x, 2):\n                return 10 // y\n"
+                         "        except ZeroDivisionError:\n            break\n"
+                         "        while True:\n            out.append('w')\n"
+                         "            if len(out) > 4:\n                break\n"
+                         "        out.append('z')\n    return out\n",
+                         ([0], 0), ([2], 0))
+
+    def test_inner_clause_break_in_a_while_with_a_tail(self):
+        # The inner clause's break is lost on 3.10/3.11 (#449).
+        self.assert_same("    out = []\n    n = 0\n    while n < 3:\n        n += 1\n"
+                         "        try:\n            out.append(xs[0])\n"
+                         "        except IndexError:\n            try:\n"
+                         "                out.append(xs[1])\n"
+                         "            except IndexError:\n                break\n"
+                         "        out.append('t')\n    return out\n",
+                         ([], 0), ([5], 0), ([5, 6], 0))
 
     def test_raise_in_a_try_with_a_tail_in_a_for(self):
         self.assert_same("    out = []\n    for x in xs:\n        try:\n"

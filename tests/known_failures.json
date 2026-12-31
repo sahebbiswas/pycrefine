@@ -2,6 +2,20 @@
   "3.9": [
     {
       "issue": 449,
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break clause beside a fallthrough clause at the end of a while body renders a continue between the clauses, invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_beside_a_fallthrough_clause_at_a_while_end"
+      ]
+    },
+    {
+      "issue": 449,
       "reason": "a retry loop whose conditional break precedes the raising statement, handler continue and a tail after the try, loses the break or renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_retry_loop_conditional_break_before_the_raising_statement",
@@ -141,6 +155,27 @@
   ],
   "3.10": [
     {
+      "issue": 449,
+      "reason": "a preceding clause with a nested try and an except-as binding before a while True loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_preceding_clause_with_a_nested_try_before_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a clause with a nested except/finally and a tail after the try misplaces the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_with_nested_except_finally_and_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner clause break in a while body with a tail after the try is lost",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_clause_break_in_a_while_with_a_tail"
+      ]
+    },
+    {
       "issue": 301,
       "reason": "the code after a try, or after a with, that every path copies is written inside the last handler or body",
       "tests": [
@@ -256,6 +291,20 @@
   "3.11": [
     {
       "issue": 449,
+      "reason": "a clause with a nested except/finally and a tail after the try misplaces the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_with_nested_except_finally_and_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner clause break in a while body with a tail after the try is lost",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_clause_break_in_a_while_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
       "reason": "a tail after a try ending in break inside nested while True loops renders invalid syntax",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
@@ -348,6 +397,13 @@
     }
   ],
   "3.12": [
+    {
+      "issue": 449,
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
+      ]
+    },
     {
       "issue": 449,
       "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
@@ -478,6 +534,13 @@
   "3.13": [
     {
       "issue": 449,
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
+      ]
+    },
+    {
+      "issue": 449,
       "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
@@ -599,6 +662,13 @@
   "3.14": [
     {
       "issue": 449,
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
+      ]
+    },
+    {
+      "issue": 449,
       "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
       "tests": [
         "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
@@ -712,6 +782,13 @@
     }
   ],
   "3.15": [
+    {
+      "issue": 449,
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
+      ]
+    },
     {
       "issue": 449,
       "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",

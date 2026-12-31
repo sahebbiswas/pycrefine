@@ -5162,9 +5162,44 @@ class DecompilerGeneric(DecompilerBase):
         protected range starts after the head (#451).
         """
         entries = self._exception_entries() or []
-        head = next((ins.offset for ins in reversed(self.instructions)
-                     if ins.offset <= jump_off and ins.opname == "PUSH_EXC_INFO"), None)
-        ranges = [e for e in entries if e.target == head and not e.lasti]
+        # The jump's owning handler, not the nearest PUSH_EXC_INFO: a nested
+        # try inside the preceding clause puts its handler between the outer
+        # handler and the clause's exit jump, but that nested handler's span
+        # has ended by the jump. The innermost handler whose clause span
+        # contains the jump owns it, so an enclosing try does not claim an
+        # inner clause's `break`/`continue` either (#451).
+        containing = []
+        for idx, ins in enumerate(self.instructions):
+            if ins.opname != "PUSH_EXC_INFO" or ins.offset > jump_off:
+                continue
+            end = self._handlers_end_index(idx)
+            if end is None or jump_off < self.instructions[end].offset:
+                containing.append(ins.offset)
+        # Each POP_EXCEPT before the jump exits one containing handler, so
+        # a jump leaving nested clauses is owned by the outermost of them.
+        jump_idx = next((n for n, ins in enumerate(self.instructions)
+                         if ins.offset == jump_off), None)
+        pops = 0
+        if jump_idx is not None:
+            # An `except E as e:` unbind (LOAD_CONST None; STORE_FAST e;
+            # DELETE_FAST e) can sit between the POP_EXCEPTs.
+            k = jump_idx - 1
+            while k >= 0 and jump_idx - k <= 12:
+                op = self.instructions[k].opname
+                if op == "POP_EXCEPT":
+                    pops += 1
+                    k -= 1
+                elif op in ("DELETE_FAST", "DELETE_NAME") and k >= 2 and \
+                        self.instructions[k - 1].opname in ("STORE_FAST", "STORE_NAME") and \
+                        self.instructions[k - 2].opname in (
+                            "LOAD_CONST", "LOAD_COMMON_CONSTANT"):
+                    k -= 3
+                else:
+                    break
+        if not containing or pops > len(containing):
+            return False
+        owner = containing[-max(pops, 1)]
+        ranges = [e for e in entries if e.target == owner and not e.lasti]
         return bool(ranges) and min(e.start for e in ranges) < target \
             and max(e.end for e in ranges) <= target
 
@@ -5683,10 +5718,21 @@ class DecompilerGeneric(DecompilerBase):
         guard_targets = {self._get_jump_target(self._instruction_at(guard))
                          for guard in self.prescan.while_header_targets.values()
                          if guard >= 0 and self._instruction_at(guard) is not None}
-        for ins in self.instructions:
+        for idx, ins in enumerate(self.instructions):
             if body_end <= ins.offset < handler and ins.offset in guard_targets:
                 block = self._return_block_at(ins.offset)
                 if block is not None and block[-1] + 2 == handler:
+                    # The body itself returns/raises into this exit and a
+                    # clause breaks through its copy, while another clause
+                    # falls through: writing the clauses at the exit renders
+                    # the break clause as `pass` and the loop continues
+                    # (#451).
+                    prev = self.instructions[idx - 1] if idx else None
+                    if clause_break_copy and prev is not None and (
+                            prev.opname.startswith(("RETURN_", "RAISE"))
+                            or prev.opname == "RERAISE") \
+                            and not self._handlers_all_leave(handler, body_end):
+                        return None
                     return ins.offset
         return None
 
@@ -5722,7 +5768,11 @@ class DecompilerGeneric(DecompilerBase):
         return None
 
     def _handler_rejoin_targets(self, handler: int, body_start: int, body_end: int) -> List[int]:
-        """Labels the except clauses of *handler* jump to after `POP_EXCEPT`."""
+        """Labels the except clauses of *handler* jump to after `POP_EXCEPT`.
+
+        A forward jump to a following loop's head is a rejoin there, not a
+        `continue`; only backward jumps to a loop head are excluded (#451).
+        """
         instrs = self.instructions
         start = next((n for n, ins in enumerate(instrs) if ins.offset == handler), None)
         if start is None:
@@ -5739,8 +5789,10 @@ class DecompilerGeneric(DecompilerBase):
             if "POP_EXCEPT" not in [x.opname for x in instrs[max(0, k - 4):k]]:
                 continue
             target = self._get_jump_target(ins)
+            forward_rejoin = isinstance(target, int) and (
+                target not in self.prescan.while_header_targets or target > ins.offset)
             if (isinstance(target, int) and body_start < target != body_end
-                    and target not in self.prescan.while_header_targets
+                    and forward_rejoin
                     and target in by_offset
                     and by_offset[target].opname not in ("FOR_ITER", "EXTENDED_ARG")):
                 rejoins.append(target)
@@ -7307,7 +7359,11 @@ class DecompilerGeneric(DecompilerBase):
         owned = next((e.target for e in self._exception_entries() or [] if e.start == instrs[start].offset and e.lasti), None)
         for n in range(start, len(instrs)):
             ins = instrs[n]
-            if ins.opname == "RERAISE" and ins.arg == 0:
+            if ins.opname == "RERAISE" and ins.arg == 0 and (
+                    owned is None or (n + 1 < len(instrs) and instrs[n + 1].offset == owned)):
+                # A nested try in a clause has its own RERAISE 0 before this
+                # try's continuation; only the one before the owned clean-up
+                # ends these clauses (#451).
                 return n
             if self._starts_cleanup_handler(n) and (owned is None or ins.offset == owned) and any(
                     instrs[start].offset < entry < ins.offset for entry in self.prescan.bare_clause_entries):
