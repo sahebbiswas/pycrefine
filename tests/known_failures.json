@@ -2,11 +2,16 @@
   "3.9": [
     {
       "issue": 449,
-      "reason": "nested while True loops separated only by trivial ops (including an inner loop opening with a try) merge into one loop or render invalid syntax, losing the inner break",
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders invalid syntax",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_loops_are_not_one_loop",
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_is_not_one_loop",
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break clause beside a fallthrough clause at the end of a while body renders a continue between the clauses, invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_beside_a_fallthrough_clause_at_a_while_end"
       ]
     },
     {
@@ -19,20 +24,171 @@
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a statement then a try, merge into one loop or render invalid syntax",
+      "reason": "a retry loop whose raising statement is in a nested re-raising try loses the tail or the return",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_inner_statement_then_try"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
       ]
     },
     {
       "issue": 449,
-      "reason": "a retry loop whose raising statement is in a nested re-raising try loses the tail or the return",
+      "reason": "a multi-except try whose first clause breaks and second continues renders invalid syntax",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_multi_except_break_then_continue",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_multi_except_loop",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_except_finally_before_a_multi_except_loop",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_inside_the_loop_try",
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_try_around_the_loop",
+        "tests/test_try_exits.py::TestTryExits::test_try_inside_a_loop_clause",
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_try_with_a_fallthrough_clause",
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "three nested while True loops with no statement between merge into two loops",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_triple_nested_while_true_loops"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally inside the loop try, with an earlier try, renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_inside_the_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an earlier try immediately before the loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_adjacent_to_the_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a conditional break or continue inside a try with a pass finally renders invalid syntax or loses an iteration",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_if_inside_a_try_with_a_pass_finally",
+        "tests/test_try_exits.py::TestTryExits::test_break_if_inside_a_try_in_a_while_with_a_pass_finally",
+        "tests/test_try_exits.py::TestTryExits::test_continue_if_inside_a_try_with_a_pass_finally_and_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally in a for loop inside a try opens another try, leaving the outer try without a clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_in_a_for_inside_a_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a conditional break in the first finally of sequential trys sharing a loop exit duplicates the finally inside the break",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_conditional_break_in_first_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try in a loop inside an except clause puts its clauses at the outer try's level, rendering invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_exits_in_a_loop_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try break in a while loop inside an except clause, or inside a clause of a try with a finally, emits a second break or attaches the inner clauses to the outer try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_in_a_while_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_inside_a_clause_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except inside a while True renders invalid syntax on 3.9 and loses the loop on 3.10",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_inside_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
       ]
     }
   ],
   "3.10": [
+    {
+      "issue": 449,
+      "reason": "a preceding clause with a nested try and an except-as binding before a while True loop renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_preceding_clause_with_a_nested_try_before_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a clause with a nested except/finally and a tail after the try misplaces the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_with_nested_except_finally_and_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner clause break in a while body with a tail after the try is lost",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_clause_break_in_a_while_with_a_tail"
+      ]
+    },
     {
       "issue": 301,
       "reason": "the code after a try, or after a with, that every path copies is written inside the last handler or body",
@@ -54,262 +210,773 @@
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a statement then a try, render the handler continue as a break",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_inner_statement_then_try"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "a statement after a try in a while True body inside an outer try renders invalid syntax",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_inside_an_outer_try"
-      ]
-    },
-    {
-      "issue": 449,
       "reason": "a retry loop whose raising statement is in a nested re-raising try loses the tail or the return",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a tail after a try ending in break inside nested while True loops renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally inside the loop try, with an earlier try, renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_inside_the_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner fallthrough try inside an enclosing try renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_fallthrough_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an if body ending in try/except loses its else body",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally in a for loop inside a try opens another try, leaving the outer try without a clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_in_a_for_inside_a_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_first_handler_has_a_nested_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try break in a while loop inside an except clause, or inside a clause of a try with a finally, emits a second break or attaches the inner clauses to the outer try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_in_a_while_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_inside_a_clause_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except inside a while True renders invalid syntax on 3.9 and loses the loop on 3.10",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_inside_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
       ]
     }
   ],
   "3.11": [
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "reason": "a clause with a nested except/finally and a tail after the try misplaces the tail",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+        "tests/test_try_exits.py::TestTryExits::test_clause_with_nested_except_finally_and_a_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "reason": "an inner clause break in a while body with a tail after the try is lost",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_inner_clause_break_in_a_while_with_a_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a statement then a try, render the handler continue as a break",
+      "reason": "a tail after a try ending in break inside nested while True loops renders invalid syntax",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_inner_statement_then_try"
+        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_tail_after_try_break"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a for body loses the code after the loop",
+      "reason": "an inner fallthrough try inside an enclosing try renders invalid syntax",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_for_try_with_a_tail_after_the_try"
+        "tests/test_try_exits.py::TestTryExits::test_inner_fallthrough_try_inside_an_enclosing_try"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a while True body inside an outer try renders invalid syntax",
+      "reason": "an if body ending in try/except loses its else body",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_inside_an_outer_try"
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_first_handler_has_a_nested_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner try break in a while loop inside an except clause, or inside a clause of a try with a finally, emits a second break or attaches the inner clauses to the outer try",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_in_a_while_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_inside_a_clause_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
       ]
     }
   ],
   "3.12": [
     {
       "issue": 449,
-      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "reason": "an earlier try inside the loop before a multi-except try ending the body loses the clauses or renders invalid syntax",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_inside_the_loop"
       ]
     },
     {
       "issue": 449,
-      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a statement then a try, render the handler continue as a break",
+      "reason": "an enclosing except* clause is dropped",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_inner_statement_then_try"
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a while True body whose handler extends and continues loses the extending pass",
+      "reason": "an if body ending in try/except loses its else body",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_handler_continue_taken"
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
       ]
     },
     {
       "issue": 449,
-      "reason": "a longer for body with a try ending in a break renders a duplicate except clause",
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_longer_for_body_with_a_try_ending_in_a_break"
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a for body, or after a while True in a for, is dropped on the handler path",
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_for_try_with_a_tail_after_the_try",
-        "tests/test_try_exits.py::TestTryExits::test_while_in_a_for_break_after_the_try"
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a while True loop ending in try/except continue followed by a post-loop try loses iterations",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_try_then_a_post_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
       ]
     }
   ],
   "3.13": [
     {
       "issue": 449,
-      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
       ]
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a try, merge into one loop and the handler continue renders as a break",
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_opening_with_a_try_without_a_pass"
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
     },
     {
       "issue": 449,
-      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
+      "reason": "an enclosing except* clause is dropped",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
       ]
     },
     {
       "issue": 449,
-      "reason": "nested while True loops with no statement between them, the inner opening with a statement then a try, render the handler continue as a break",
+      "reason": "an if body ending in try/except loses its else body",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_nested_while_true_inner_statement_then_try"
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a while True body whose handler extends and continues loses the extending pass",
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_handler_continue_taken"
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
       ]
     },
     {
       "issue": 449,
-      "reason": "a longer for body with a try ending in a break renders a duplicate except clause",
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_longer_for_body_with_a_try_ending_in_a_break"
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a for body, or after a while True in a for, is dropped on the handler path",
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_for_try_with_a_tail_after_the_try",
-        "tests/test_try_exits.py::TestTryExits::test_while_in_a_for_break_after_the_try"
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a while True loop ending in try/except continue followed by a post-loop try loses iterations",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_while_true_try_then_a_post_loop_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break with no clause code after the loop renders as pass with a duplicated return",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_break_last_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
       ]
     }
   ],
   "3.14": [
     {
       "issue": 449,
-      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
       ]
     },
     {
       "issue": 449,
       "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_in_a_while_true",
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_with_a_comparison_break",
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_handler_continue_taken",
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_inside_an_outer_try",
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
       ]
     },
     {
       "issue": 449,
-      "reason": "a longer for body with a try ending in a break renders a duplicate except clause",
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_longer_for_body_with_a_try_ending_in_a_break"
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a for body, or after a while True in a for, is dropped on the handler path",
+      "reason": "an if body ending in try/except loses its else body",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_for_try_with_a_tail_after_the_try",
-        "tests/test_try_exits.py::TestTryExits::test_while_in_a_for_break_after_the_try"
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except clause returning before a while True absorbs the loop into the try/else, invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true"
       ]
     }
   ],
   "3.15": [
     {
       "issue": 449,
-      "reason": "a while True opening with a try inside the try of an outer while True emits the code after the outer loop inside the outer try, returning on the first pass",
+      "reason": "a break clause beside a fallthrough clause with a post-loop tail renders the break as pass",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_while_true_opening_with_a_try_inside_a_try"
-      ]
-    },
-    {
-      "issue": 449,
-      "reason": "a leading pass before a try in a while True body with a statement after the try registers as a second loop head, so the handler continue or the tail is misplaced",
-      "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_pass_before_a_try_in_a_while_true_with_a_tail"
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail"
       ]
     },
     {
       "issue": 449,
       "reason": "a statement after a try in a while True body, with the code after the loop, is emitted inside the try",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_in_a_while_true",
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_with_a_comparison_break",
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_handler_continue_taken",
-        "tests/test_try_exits.py::TestTryExits::test_statement_after_a_try_inside_an_outer_try",
-        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise"
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop"
       ]
     },
     {
       "issue": 449,
-      "reason": "a longer for body with a try ending in a break renders a duplicate except clause",
+      "reason": "continue and raise clauses after an earlier try emit the exit return between the clauses",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_longer_for_body_with_a_try_ending_in_a_break"
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses"
       ]
     },
     {
       "issue": 449,
-      "reason": "a statement after a try in a for body, or after a while True in a for, is dropped on the handler path",
+      "reason": "an if body ending in try/except loses its else body",
       "tests": [
-        "tests/test_try_exits.py::TestTryExits::test_for_try_with_a_tail_after_the_try",
-        "tests/test_try_exits.py::TestTryExits::test_while_in_a_for_break_after_the_try"
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an enclosing except* clause is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "the break after a try embedded in a clause of a loop try inside an enclosing try is dropped",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an except clause type whose expression contains a jump or a store is not recognised as a typed clause",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression"
+      ]
+    },
+    {
+      "issue": 388,
+      "reason": "dropping the unreachable except* of a try: pass loses the locality of its binding",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a break in a clause of a try in the inner of nested while True loops merges the loops or renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a nested try inside an if/else in an outer try/finally in a while True body puts the tail after the outer try inside it",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an empty finally with a handler continue and a tail after the try renders invalid syntax or loses the tail",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "sequential try/except/finally statements sharing a loop exit render the while as an if and the handler breaks as pass",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a return in an inner except clause inside an enclosing except clause is lost and the following clause code dedents",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner handler break in a while True inside a guarded outer loop exits the outer loop too",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a loop try inside a finally renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "an inner except/finally handler break inside a clause renders invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except before a while True loop inside an except clause rebuilds the loop wrongly",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause"
+      ]
+    },
+    {
+      "issue": 449,
+      "reason": "a bare except clause returning before a while True absorbs the loop into the try/else, invalid syntax",
+      "tests": [
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true"
       ]
     }
   ]

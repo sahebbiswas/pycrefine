@@ -36,6 +36,8 @@ class PrescanState:  # pylint: disable=too-many-instance-attributes
     loop_exit_jumps: Set[int] = field(default_factory=set)          # jumps back to an enclosing loop that only leave a while loop
     while_body_offsets: Set[int] = field(default_factory=set)       # where a while body starts, to drop the repeated condition
     while_header_targets: Dict[int, int] = field(default_factory=dict)  # body start -> guard POP_JUMP offset
+    while_true_loop_nops: Set[int] = field(default_factory=set)     # 3.10-3.13: canonical loop NOP of a while-True whose closing edge targets the instruction after it
+    duplicate_while_ends: Dict[int, List[int]] = field(default_factory=dict)  # 3.9: shared head -> ends of the nested while-True loops headed there, outermost first
     while_true_ends: Set[int] = field(default_factory=set)          # end offsets of while-True loops
     inner_back_jumps: Dict[int, int] = field(default_factory=dict)  # inner back-jump -> the back-edge that closes the loop
     loop_ends: Dict[int, int] = field(default_factory=dict)  # loop head -> offset past its closing back-edge (a cache of `_loop_end_after`, reset with `inner_back_jumps`)
@@ -99,6 +101,8 @@ class PrescanState:  # pylint: disable=too-many-instance-attributes
         state.handlers_in_clauses = self.handlers_in_clauses
         state.bare_clause_entries = self.bare_clause_entries
         state.while_header_targets = self.while_header_targets
+        state.while_true_loop_nops = self.while_true_loop_nops
+        state.duplicate_while_ends = self.duplicate_while_ends
         state.while_body_offsets = self.while_body_offsets
         state.dup_guard_exits = self.dup_guard_exits
         state.with_exit_suppress_offsets = self.with_exit_suppress_offsets

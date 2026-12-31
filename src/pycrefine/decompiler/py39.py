@@ -2,7 +2,7 @@
 import sys
 import types
 from typing import Any
-from .._constants import _GENERIC_SKIP_OPS, _MAX_TERNARY_MINI_SEARCH_WINDOW
+from .._constants import _EXC_TYPE_EXPR_OPS, _GENERIC_SKIP_OPS, _MAX_TERNARY_MINI_SEARCH_WINDOW
 from .generic import DecompilerGeneric
 from ..instructions import BytecodeInstruction, _copy_signature, _match_finally_copy
 from ..opcodes.py39 import _OPCODES_39
@@ -438,8 +438,65 @@ class Decompiler39(DecompilerGeneric):
         # The RERAISE that ends the copy closes the block (and is skipped as usual).
         self.blocks.append((end, "finally_body"))
 
+    def _prescan_while_loops(self) -> None:
+        super()._prescan_while_loops()
+        # Nested `while True:` loops with nothing between them share one
+        # head offset on 3.9 (no NOPs, a `pass` vanishes): two closing
+        # back-edges to the head, with a forward `break` landing between
+        # them, are two loops headed there (#449).
+        self.prescan.duplicate_while_ends = {}
+        for head, guard in list(self.prescan.while_header_targets.items()):
+            if guard != -1:
+                continue
+            backs = [ins for k, ins in enumerate(self.instructions)
+                     if ins.opname in ("JUMP_ABSOLUTE", "JUMP_BACKWARD")
+                     and self._get_jump_target(ins) == head
+                     and not self._is_handler_exit_back_jump(k)
+                     and not self._pop_except_before_finally_copy(k)
+                     and (ins.is_jump_target or k == 0 or self.instructions[k - 1].opname
+                          not in ("RERAISE", "RETURN_VALUE", "RETURN_CONST"))]
+            if len(backs) < 2:
+                continue
+            # Only a forward `break` (JUMP_ABSOLUTE) landing between the
+            # back-edges is a second loop's exit: a JUMP_FORWARD there is
+            # a branch rejoining, or a try body jumping over its
+            # handlers, in one loop whose `continue` is the first
+            # back-edge (#451).
+            landings = [self._get_jump_target(ins) for ins in self.instructions
+                        if ins.opname == "JUMP_ABSOLUTE"
+                        and ins.offset < backs[0].offset < self._get_jump_target(ins) <= backs[-1].offset
+                        # A landing that reaches the closing back-edge
+                        # through only POP_BLOCKs is a branch rejoining
+                        # at the end of a try body, not a break out of
+                        # an inner loop (that jump threads to the head).
+                        and not all(x.opname == "POP_BLOCK"
+                                    for x in self.instructions
+                                    if self._get_jump_target(ins) <= x.offset < backs[-1].offset)]
+            # A landing inside a nested try/with body, before that setup's
+            # handler, is the nested construct rejoining, not a break out of
+            # an inner loop: a break lands after the handler.
+            protected = [(ins.offset, self._get_jump_target(ins)) for ins in self.instructions
+                         if ins.opname in ("SETUP_FINALLY", "SETUP_WITH", "SETUP_ASYNC_WITH")
+                         and head <= ins.offset < backs[0].offset]
+            landings = [t for t in landings
+                        if not any(start < t < handler for start, handler in protected)]
+            if not landings:
+                continue
+            self.prescan.duplicate_while_ends[head] = [backs[-1].offset + 2, min(landings)]
+            for back in backs[:-1]:
+                self.prescan.inner_back_jumps.pop(back.offset, None)
+            self.prescan.loop_ends = {}
+
     def _open_while_true_39(self, instr: BytecodeInstruction) -> None:
         """If *instr* is the first instruction of a `while True:` body, open the loop."""
+        ends = self.prescan.duplicate_while_ends.get(instr.offset)
+        if ends:
+            for end in ends:
+                self._append_reconstructed("while True:")
+                self.indent_level += 1
+                self.blocks.append((end, "while"))
+                self.prescan.while_true_ends.add(end)
+            return
         # while-True header: if this instruction is the body_start of a while-True
         # loop (sentinel guard_offset == -1), emit 'while True:' once and push a
         # while block covering the loop back-edge.
@@ -724,7 +781,7 @@ class Decompiler39(DecompilerGeneric):
                 break
             # Skip over ops that build the return expression
             if ("LOAD_" in op or op in
-                    ("POP_TOP", "RESUME", "NOP", "CACHE", "DUP_TOP", "ROT_THREE")):
+                    ("POP_TOP", "RESUME", "NOP", "CACHE", "DUP_TOP", "ROT_TWO", "ROT_THREE")):
                 look += 1
             else:
                 break
@@ -738,11 +795,20 @@ class Decompiler39(DecompilerGeneric):
                 # haven't been dispatched yet — evaluate them into a
                 # temporary mini-stack to get the actual return value.
                 mini_stack = list(self.stack)  # copy current state
+                cleanup_pops = 0
                 for mi in range(self.pc, ret_idx):
                     mi_instr = self.instructions[mi]
                     mi_op = mi_instr.opname
-                    if mi_op in ("RESUME", "NOP", "CACHE", "POP_TOP"):
-                        if mini_stack and mi_op == "POP_TOP":
+                    if mi_op in ("ROT_TWO", "ROT_THREE"):
+                        # A return leaving a `for` (or `with`) inside the
+                        # try swaps each untracked iterator/exit above the
+                        # value and pops it: on the tracked stack, which
+                        # holds only the value, the pair is a no-op (#451).
+                        cleanup_pops += 1
+                    elif mi_op in ("RESUME", "NOP", "CACHE", "POP_TOP"):
+                        if mi_op == "POP_TOP" and cleanup_pops:
+                            cleanup_pops -= 1
+                        elif mini_stack and mi_op == "POP_TOP":
                             mini_stack.pop()
                     elif "LOAD_CONST" == mi_op:
                         mini_stack.append(self._format_val(mi_instr.argval))
@@ -809,7 +875,8 @@ class Decompiler39(DecompilerGeneric):
                 _while_end = next(
                     (b[0] for b in reversed(self.blocks) if b[1] == "while"), -1
                 )
-                if nxt_target > instr.offset and nxt_target == _while_end:
+                if nxt_target > instr.offset and nxt_target in (
+                        _while_end, self._while_else_end(_while_end)):
                     # Emit break while still inside the try body
                     self._append_reconstructed("break")
                     # Advance past the JUMP_ABSOLUTE
@@ -960,6 +1027,14 @@ class Decompiler39(DecompilerGeneric):
     #   (b) a forward jump at end of except/if body — treat as JUMP_FORWARD
     #   (c) break: forward jump to while-end from inside a try: block
 
+    def _is_unreachable_else_continue_39(self, instr: BytecodeInstruction) -> bool:
+        """The unreachable `else: continue` a threaded guard jumps past (#449)."""
+        if instr.is_jump_target:
+            return False
+        prev = next((ins for ins in reversed(self.instructions)
+                     if ins.offset < instr.offset), None)
+        return prev is not None and prev.opname in ("JUMP_FORWARD", "RERAISE")
+
     def _op_jump_absolute_39(self, instr: BytecodeInstruction) -> None:
         """JUMP_ABSOLUTE: a backward jump (the loop), or the forward jump that ends a branch or leaves a loop."""
         jump_target = self._get_jump_target(instr)
@@ -973,6 +1048,14 @@ class Decompiler39(DecompilerGeneric):
             # These are CPython 3.9's implicit for-loop back-edges — not user
             # `continue` statements — and emitting them causes `continue` to
             # appear outside the `try` block, producing SyntaxError.
+            # ...unless an open `if` ends right after this jump: then it
+            # is the separator between the branches of an `if` whose body
+            # ends in a try/except, and suppressing it runs the `else`
+            # body unconditionally (#451).
+            if self._is_unreachable_else_continue_39(instr) and not any(
+                    kind == "if" and end == instr.offset + 2
+                    for end, kind in self.blocks):
+                return
             body_start = jump_target
             body_instr = next(
                 (ins for ins in self.instructions if ins.offset == body_start), None
@@ -1002,7 +1085,7 @@ class Decompiler39(DecompilerGeneric):
             # via POP_BLOCK, but the jump is semantically a break not an else:
             _is_break = False
             for _b_off, _b_type in reversed(self.blocks):
-                if _b_type == "while" and jump_target == _b_off:
+                if _b_type == "while" and jump_target in (_b_off, self._while_else_end(_b_off)):
                     _is_break = True
                     break
                 if _b_type == "while":
@@ -1051,6 +1134,33 @@ class Decompiler39(DecompilerGeneric):
         else:
             self.emit.except_header_indents.append(self.indent_level)
 
+    def _render_exc_type_expr_39(self, instrs: list) -> str:
+        """The source text of an `except` type expression that does not start with a load."""
+        sub = Decompiler39.__new__(Decompiler39)
+        DecompilerGeneric.__init__(sub, self.code_obj, indent_level=0,
+                                   beautification_level=self.beautification_level,
+                                   target_version=self.target_version)
+        self._share_diagnostics_with(sub)
+        sub.prescan = self.prescan.for_handler_section()
+        sub.emit = self.emit.for_handler_section()
+        sub.instructions = instrs
+        sub.pc = 0
+        while sub.pc < len(sub.instructions):
+            current = sub.instructions[sub.pc]
+            sub.pc += 1
+            sub._current_instr = current
+            sub._handle_instruction(current)
+        return str(sub.stack[-1]) if sub.stack else "?"
+
+    def _exc_type_expr_gate_39(self, start: int):
+        """(type text, gate index) when a type expression at *start* ends at its match gate."""
+        end = start
+        while end < len(self.instructions) and self.instructions[end].opname in _EXC_TYPE_EXPR_OPS:
+            end += 1
+        if start < end < len(self.instructions) and self.instructions[end].opname == "JUMP_IF_NOT_EXC_MATCH":
+            return self._render_exc_type_expr_39(self.instructions[start:end]), end
+        return None
+
     def _op_dup_top_39(self, instr: BytecodeInstruction) -> None:
         """DUP_TOP: also the start of an except clause's exception match, and of a with statement's exit call."""
         # DUP_TOP — Python 3.9 typed/bare except handler entry.
@@ -1071,6 +1181,9 @@ class Decompiler39(DecompilerGeneric):
         ):
             look += 1
         # --- Typed except: LOAD_NAME ExcType (or dotted LOAD_ATTR chain) follows ---
+        start = look
+        gate_index = None
+        exc_type = ""
         if (look < len(self.instructions)
                 and self.instructions[look].opname in (
                     "LOAD_NAME", "LOAD_GLOBAL", "LOAD_FAST",
@@ -1116,60 +1229,69 @@ class Decompiler39(DecompilerGeneric):
                     or str(self.instructions[look].argval) == "exception match"
                 )
             )
-            if is_exc_match:
-                gate_index = look
-                look += 1  # skip the gate
-                # Skip any residual POP_JUMP_IF_FALSE (legacy COMPARE_OP path)
-                while (look < len(self.instructions)
-                       and "POP_JUMP_IF_FALSE" in self.instructions[look].opname):
-                    look += 1
-                # Skip ALL consecutive POP_TOPs (exc_type, exc_value, traceback).
-                # Stop early if a STORE_NAME immediately follows a POP_TOP
-                # — that STORE_NAME is the 'as e' binding and must NOT be skipped.
-                as_name = None
-                while (look < len(self.instructions)
-                       and self.instructions[look].opname == "POP_TOP"):
-                    # Peek one ahead: if the very next instruction is STORE_NAME/FAST,
-                    # the current POP_TOP discards the exc_type result (not the
-                    # binding), so we skip this POP_TOP and then pick up STORE_NAME.
-                    nxt = look + 1
-                    if (nxt < len(self.instructions)
-                            and self.instructions[nxt].opname in (
-                                "STORE_NAME", "STORE_FAST", "STORE_DEREF", "STORE_GLOBAL"
-                    )):
-                        look += 1  # skip this POP_TOP
-                        break      # next iteration: handle STORE_NAME below
-                    look += 1  # skip POP_TOP with no binding after it
-                # Now check for 'as e' STORE_NAME
-                if (look < len(self.instructions)
-                        and self.instructions[look].opname in (
+            gate_index = look if is_exc_match else None
+        if gate_index is None:
+            # A type expression the load pattern does not cover (`except (0, E)[1]:`,
+            # `except ERRORS[0]:`): typed when the expression ends at its match gate.
+            found = self._exc_type_expr_gate_39(start)
+            if found is not None:
+                exc_type, gate_index = found
+                look = gate_index
+        if gate_index is not None:
+            gate_index = look
+            look += 1  # skip the gate
+            # Skip any residual POP_JUMP_IF_FALSE (legacy COMPARE_OP path)
+            while (look < len(self.instructions)
+                   and "POP_JUMP_IF_FALSE" in self.instructions[look].opname):
+                look += 1
+            # Skip ALL consecutive POP_TOPs (exc_type, exc_value, traceback).
+            # Stop early if a STORE_NAME immediately follows a POP_TOP
+            # — that STORE_NAME is the 'as e' binding and must NOT be skipped.
+            as_name = None
+            while (look < len(self.instructions)
+                   and self.instructions[look].opname == "POP_TOP"):
+                # Peek one ahead: if the very next instruction is STORE_NAME/FAST,
+                # the current POP_TOP discards the exc_type result (not the
+                # binding), so we skip this POP_TOP and then pick up STORE_NAME.
+                nxt = look + 1
+                if (nxt < len(self.instructions)
+                        and self.instructions[nxt].opname in (
                             "STORE_NAME", "STORE_FAST", "STORE_DEREF", "STORE_GLOBAL"
                 )):
-                    as_name = str(self.instructions[look].argval)
-                    self.emit.exc_as_store_offset = self.instructions[look].offset
-                    self._record_exc_cleanup_offsets(look, as_name)
-                    self.emit.exc_bound_names.add(as_name)
-                    look += 1
+                    look += 1  # skip this POP_TOP
+                    break      # next iteration: handle STORE_NAME below
+                look += 1  # skip POP_TOP with no binding after it
+            # Now check for 'as e' STORE_NAME
+            if (look < len(self.instructions)
+                    and self.instructions[look].opname in (
+                        "STORE_NAME", "STORE_FAST", "STORE_DEREF", "STORE_GLOBAL"
+            )):
+                as_name = str(self.instructions[look].argval)
+                self.emit.exc_as_store_offset = self.instructions[look].offset
+                self._record_exc_cleanup_offsets(look, as_name)
+                self.emit.exc_bound_names.add(as_name)
+                look += 1
 
-                # Close any still-open try_body block
-                if self.blocks and self.blocks[-1][1] in ("try_body", "exc_cleanup") and self.blocks[-1][0] == instr.offset:
-                    self.blocks.pop()
-                    self.indent_level -= 1
+            # Close any still-open try_body block
+            if self.blocks and self.blocks[-1][1] in ("try_body", "exc_cleanup") and self.blocks[-1][0] == instr.offset:
+                self.blocks.pop()
+                self.indent_level -= 1
 
-                # Reset indent to except-header level
-                self._enter_clause_header_39(instr)
-                gate = self.instructions[gate_index]
-                if gate.opname == "JUMP_IF_NOT_EXC_MATCH" and isinstance(gate.argval, int):
-                    self.emit.next_clause_indent[gate.argval] = self.indent_level
+            # Reset indent to except-header level
+            self._enter_clause_header_39(instr)
+            gate = self.instructions[gate_index]
+            if gate.opname == "JUMP_IF_NOT_EXC_MATCH" and isinstance(gate.argval, int):
+                self.emit.next_clause_indent[gate.argval] = self.indent_level
 
-                if as_name:
-                    self._append_reconstructed(f"except {exc_type} as {as_name}:")
-                else:
-                    self._append_reconstructed(f"except {exc_type}:")
-                self.indent_level += 1
-                self.stack.append("_exc_match")
-                self.pc = look
-                return
+            if as_name:
+                self._append_reconstructed(f"except {exc_type} as {as_name}:")
+            else:
+                self._append_reconstructed(f"except {exc_type}:")
+            self.indent_level += 1
+            self.stack.append("_exc_match")
+            self.pc = look
+            return
+
         # --- Bare except: DUP_TOP not followed by a LOAD (no type check) ---
         # In this case DUP_TOP is just the handler entry for a bare 'except:'.
         if self.emit.except_header_indents or (

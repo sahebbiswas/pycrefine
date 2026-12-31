@@ -62,6 +62,13 @@ def _is_source_except_handler(instrs: List[BytecodeInstruction], idx: int) -> bo
     if instrs[look].opname in _TRY_LOAD_OPS:
         # a CHECK_EXC_MATCH within a few steps confirms a typed `except`
         return _check_exc_match_within(instrs, look + 1, 5)
+    if instrs[look].opname in _EXC_TYPE_EXPR_OPS:
+        # a type expression that does not start with a load (`except (0, E)[1]:`)
+        # is a typed `except` when the expression ends at its match
+        end = look
+        while end < len(instrs) and instrs[end].opname in _EXC_TYPE_EXPR_OPS:
+            end += 1
+        return end < len(instrs) and instrs[end].opname == "CHECK_EXC_MATCH"
     # a bare `except:` discards the exception with POP_TOP
     return instrs[look].opname == "POP_TOP"
 
