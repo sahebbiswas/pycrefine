@@ -424,16 +424,58 @@ def _work_arm_continue(ctx: _LoopContext, source: int,
     branch-end arm, both closing flow here. A cleanup-jump arm also
     needs its arm before the remaining work: the closing work block's
     jump back carries the loop line too, and its guard's other branch
-    is the exit arm.
+    is the exit arm. The one arm after its guard's other branch that
+    is still a continue is an inner loop's ``else`` clause holding
+    the cleanup copy (``else: try: continue finally: clean()``):
+    the guard is the inner header, its other branch is the inner
+    body flowing back to a block branching to the arm again, and
+    the witness is the outer work the continue skips, where a
+    branch-end arm's other branch flows to the merge and no block
+    it reaches branches back to the arm.
     """
     if source in ctx.graph.explicit_jump_blocks:
         return witness
     return any(
-        ctx.graph.blocks[arm].start_offset
-        < ctx.graph.blocks[other].start_offset
-        and _reaches_remaining_work(ctx, other, arm, explicit=True)
-        for _guard, arm, other in alternatives)
+        (ctx.graph.blocks[arm].start_offset
+         < ctx.graph.blocks[other].start_offset
+         and _reaches_remaining_work(ctx, other, arm, explicit=True))
+        or (witness and guard != ctx.header
+            and _else_clause_arm(ctx, guard, arm, other))
+        for guard, arm, other in alternatives)
 
+
+def _else_clause_arm(ctx: _LoopContext, guard: int, arm: int,
+                     other: int) -> bool:
+    """Whether ``arm`` is an inner loop's ``else`` clause.
+
+    The guard is the inner header (a ``for`` header, or a rotated
+    ``while`` condition) branching to the ``else`` arm and the inner
+    body; that body flows back to a block branching to the arm
+    again -- the header itself, or the duplicated condition
+    branching to the ``else`` clause and, directly or through its
+    jump stub, back to the body entry. A branch-end arm's other
+    branch flows to the merge, and no block it reaches branches
+    back to the arm and the body entry.
+    """
+    seen: Set[int] = set()
+    work = [other]
+    while work:
+        identity = work.pop()
+        if identity in seen or identity == ctx.header:
+            continue
+        seen.add(identity)
+        targets = _branch_targets(ctx.graph, identity)
+        if arm in targets and (identity == guard or any(
+                _normally_reaches(ctx, target, other, allow_back=True)
+                for target in targets if target != arm)):
+            return True
+        work.extend(edge.target_block for edge in ctx.graph.edges
+                    if edge.source_block == identity
+                    and edge.target_block is not None
+                    and edge.kind in (EdgeKind.NORMAL,
+                                      EdgeKind.CONDITIONAL,
+                                      EdgeKind.BACK))
+    return False
 
 
 def _is_continue(ctx: _LoopContext, edge: BlockEdge,
@@ -473,15 +515,14 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     # from a branch-end arm. A cleanup copy jumping back is not this:
     # its jump line is the cleanup's, and the guard-witness rules for
     # copies below already name a genuine continue through cleanup.
+    # The copy-descendant label alone does not demote the arm: a
+    # guard after a child loop's wrapper sits downstream of the
+    # wrapper's cleanup entry, so its work/cleanup arm is a copy
+    # descendant by offset flow, yet the arm is the guard's own
+    # statement and its explicit jump is the continue evidence.
     work_arm = (source in graph.explicit_jump_blocks
                 or source in graph.cleanup_jump_blocks) \
-        and not copy and not cleanup_chain
-    if not (copy or cleanup_chain or stub or work_arm) or (
-            (source in graph.pop_stub_blocks
-             or source in graph.cleanup_blocks) and not copy):
-        return False  # not a continue stub, or an inner loop's
-        # break/fallthrough stub jumping to this header; a continue does
-        # not pop the iterator it resumes
+        and not copy
     # The guard arm must reach the jumping block by normal flow: a
     # terminal arm's cleanup copies jump back only on the
     # suppressed-exception path, and the work on the guard's other
@@ -489,6 +530,27 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     alternatives = [alternative for alternative in
                     _guard_alternatives(graph, source, body, ctx.dominators)
                     if _normally_reaches(ctx, alternative[1], source)]
+    # An inner ``else`` arm jumping straight back while the inner
+    # break reaches remaining work is a continue however the arm
+    # is spelled: work before a one-line cleanup copy
+    # (``work()`` then ``try: continue``) leaves a single marker
+    # line, so neither line signal names it, but an else clause
+    # merely closing the iteration falls through to that work
+    # instead of jumping over it.
+    if not work_arm and not copy and alternatives and any(
+            arm == source
+            and source not in graph.jump_stub_blocks
+            and _reaches_remaining_work(ctx, other, arm, False, source)
+            and guard != header
+            and _else_clause_arm(ctx, guard, arm, other)
+            for guard, arm, other in alternatives):
+        work_arm = True
+    if not (copy or cleanup_chain or stub or work_arm) or (
+            (source in graph.pop_stub_blocks
+             or source in graph.cleanup_blocks) and not copy):
+        return False  # not a continue stub, or an inner loop's
+        # break/fallthrough stub jumping to this header; a continue does
+        # not pop the iterator it resumes
     if not alternatives or (not (copy or stub or work_arm) and any(
             arm == source for _guard, arm, _other in alternatives)):
         return False  # no guard witness, or a branch-end arm block

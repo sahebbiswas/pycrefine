@@ -14,7 +14,8 @@ from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 from .cfg import BlockEdge, ControlFlowGraph, _dominators
 from .evidence import EdgeKind, ExitKind
 from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
-from .loop_shape import _dead_break_stub, _inside_body_span, _reachable_from
+from .loop_shape import (_LoopShape, _dead_break_stub, _inside_body_span,
+                         _reachable_from)
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,48 @@ class LoopExit:
     target_block: Optional[int]
     edge: BlockEdge
 
+
+def _claimed_handler_entries(
+        graph: ControlFlowGraph, header: int, body: Set[int],
+        shape: Optional[_LoopShape],
+        dominators: Dict[int, Set[int]]) -> Set[int]:
+    """Handler entries this loop owns, from its protected intervals.
+
+    A ``try`` inside the body starts at the body entry or later, so
+    its handler is body code and a break/return written there is
+    this loop's exit. A ``try`` wrapping the loop is the enclosing
+    loop's body code instead: its interval starts in the condition
+    DAG, or in a setup block strictly dominating the header, and
+    the compiler splits that one interval around every inner
+    ``with``/``try``/``finally`` into fragments sharing the handler
+    target, the later fragments starting inside this body. Claiming
+    a later fragment alone would give this loop the enclosing
+    handler's break and a spurious ``else``; so a handler target
+    with any enclosing fragment is never claimed here, however
+    many fragments start in the body. A genuine inner handler's
+    fragments start in the body or in the handler itself, neither
+    of which strictly dominates the header.
+    """
+    condition = set(shape.condition_blocks) | set(shape.duplicated_blocks) \
+        if shape is not None else set()
+    strict_dominators = dominators.get(header, set()) - {header}
+    enclosing = set()
+    for interval in graph.intervals:
+        start = graph.block_at(interval.start)
+        if start is not None and (start.identity in condition
+                                  or start.identity in strict_dominators):
+            enclosing.add(interval.handler_target)
+    entries = set()
+    for interval in graph.intervals:
+        if interval.handler_target in enclosing:
+            continue
+        start = graph.block_at(interval.start)
+        entry = graph.block_at(interval.handler_target)
+        if start is not None and entry is not None \
+                and start.identity in body \
+                and start.identity not in condition:
+            entries.add(entry.identity)
+    return entries
 
 
 def _outer_fallthrough(graph: ControlFlowGraph, header: int, target: int,
@@ -273,12 +316,8 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
     graph, header, body, shape = ctx.graph, ctx.header, ctx.body, ctx.shape
     dominators = ctx.dominators
     exits: List[LoopExit] = []
-    handler_entries = set()
-    for interval in graph.intervals:
-        start = graph.block_at(interval.start)
-        entry = graph.block_at(interval.handler_target)
-        if start is not None and entry is not None and start.identity in body:
-            handler_entries.add(entry.identity)
+    handler_entries = _claimed_handler_entries(
+        graph, header, body, shape, dominators)
 
     def in_handler(identity: Optional[int]) -> bool:
         return identity is not None and any(

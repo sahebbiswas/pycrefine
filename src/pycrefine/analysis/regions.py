@@ -78,7 +78,23 @@ no outer ``continue``, including where that guard is merged into the
 ``try``/``with`` setup chain; a
 ``try`` wrapping the inner loop starts in its condition, so its
 handler and ``else`` are outer body code and a handler ``break`` is
-the outer loop's, not an inner ``break`` or loop ``else``. An inner
+the outer loop's, not an inner ``break`` or loop ``else`` -- also
+where an inner ``with``/``try``/``finally`` splits that enclosing
+interval into fragments starting inside the inner body, every
+fragment sharing the handler target the enclosing fragment names.
+A guard after a child loop is outer body code the same way: its
+work-before-``continue`` arm and its cleanup copy carry explicit
+jump evidence the child's exit landing chain stops at, a bare arm
+spelled on the guard's line (``if q(): continue``) is named by
+its stub sitting before the remaining work the guard's other
+branch reaches, where a body-end stub sits after the arm it
+closes, and an inner ``else`` clause holding that cleanup copy
+(``else: try: continue finally: clean()``) keeps the outer
+``continue``, its guard being the inner header whose other branch
+is the inner body -- work before the copy on the ``try`` line
+itself leaving only one marker line, that clause is named by the
+inner ``break`` reaching the remaining work its jump back skips.
+An inner
 ``while`` continue guard under a ``while``/``while True`` outer jumps
 to the condition block the outer header shares -- the first block of
 a compound condition DAG, whose later blocks branch to the body entry
@@ -185,8 +201,8 @@ from .loop_arm import (_break_arm_entry, _break_arm_region,
 from .loop_child import (_HeaderEdges, _child_exit_blocks,
                          _share_inner_continue_edges)
 from .loop_continue import _LoopContext
-from .loop_exits import (LoopExit, _classify_exits, _fallthrough_targets,
-                         _has_orelse)
+from .loop_exits import (LoopExit, _claimed_handler_entries,
+                         _classify_exits, _fallthrough_targets, _has_orelse)
 from .loop_shape import (_DagContext, _LoopShape, _branch_targets,
                          _condition_dag, _condition_shape, _duplicated_dag,
                          _duplicated_shape,
@@ -235,33 +251,26 @@ class RegionTree:
         return self.loops[identity]
 
 
-def _handler_blocks(graph: ControlFlowGraph, body: Set[int],
+def _handler_blocks(graph: ControlFlowGraph, header: int, body: Set[int],
                     dominators: Dict[int, Set[int]],
                     shape: Optional[_LoopShape] = None) -> Set[int]:
-    """Blocks dominated by a handler entry whose interval starts in the body.
+    """Blocks dominated by a handler entry this loop owns.
 
     A break/return written in an except clause is a loop exit, so handler
     code is body code. When the handler exit is the loop's only exit, the
     handler entry also dominates the merge and everything after it; the
-    caller prunes that post-loop tail back out. An interval starting
-    in the condition DAG wraps the loop itself (``try: while ...``
-    as the outer body's last statement): its handler is outer body
-    code, and claiming it here would read the handler's fallthrough
-    jump to the outer header as an inner break and its ``else``
-    clause as a loop ``else``. A ``try`` inside the body starts at
-    the body entry or later, never in the condition.
+    caller prunes that post-loop tail back out. Which handlers this
+    loop owns -- a ``try`` inside the body, never the enclosing
+    ``try`` wrapping it, whose split interval fragments starting in
+    the body would otherwise claim its handler here -- is
+    :func:`_claimed_handler_entries`.
     """
     handler_blocks: Set[int] = set()
-    condition = set(shape.condition_blocks) if shape is not None else set()
-    for interval in graph.intervals:
-        start = graph.block_at(interval.start)
-        entry = graph.block_at(interval.handler_target)
-        if start is None or entry is None or start.identity not in body \
-                or start.identity in condition:
-            continue
+    for entry in _claimed_handler_entries(graph, header, body, shape,
+                                          dominators):
         handler_blocks.update(
             block.identity for block in graph.blocks
-            if entry.identity in dominators.get(block.identity, ()))
+            if entry in dominators.get(block.identity, ()))
     return handler_blocks
 
 
@@ -379,7 +388,8 @@ def _natural_body(graph: ControlFlowGraph, header: int,
     terminal_added: Set[int] = set()
     arm_added: Set[int] = set()
     while True:
-        handler_blocks = _handler_blocks(graph, body, dominators, shape)
+        handler_blocks = _handler_blocks(graph, header, body, dominators,
+                                         shape)
         seeds = _merge_seeds(
             _LoopContext(graph, header, body, shape, dominators),
             handler_blocks)
@@ -693,6 +703,10 @@ def _shared_condition_target(graph: ControlFlowGraph, target: int,
     order and branch onward; a target that cannot reach the header
     through such blocks is not a shared condition.
     """
+    if not 0 <= target < len(graph.blocks) \
+            or not 0 <= header < len(graph.blocks):
+        return False  # a fabricated target/header is a diagnostic in
+        # the caller, never an index into the graph
     header_offset = graph.blocks[header].start_offset
     seen = set()
     work = [target]
@@ -700,7 +714,7 @@ def _shared_condition_target(graph: ControlFlowGraph, target: int,
         identity = work.pop()
         if identity == header:
             return True
-        if identity in seen \
+        if identity in seen or not 0 <= identity < len(graph.blocks) \
                 or graph.blocks[identity].start_offset >= header_offset:
             continue
         seen.add(identity)

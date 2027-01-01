@@ -1324,6 +1324,152 @@ _SIGNATURES = {
         "                    g(y)\n",
         (("loop", False, (),
           (("loop", False, ("fallthrough",), ()),)),)),
+    # PR #538 re-review: a child ``else`` cleanup continue, a guard
+    # after a child whose arm carries work/cleanup before its
+    # continue, and an enclosing handler whose interval the inner
+    # cleanup splits. One signature per shape on every layout.
+    "inner_else_try_finally_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            if y:\n                break\n        else:\n"
+        "            try:\n                continue\n"
+        "            finally:\n                clean()\n        post()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", True, ("fallthrough", "break"), ()),)),)),
+    "inner_else_guard_try_finally_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            if y:\n                break\n        else:\n"
+        "            if q():\n                try:\n"
+        "                    continue\n                finally:\n"
+        "                    clean()\n        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", True, ("fallthrough", "break"), ()),)),)),
+    "child_then_guard_work_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            g(y)\n        if q():\n            work()\n"
+        "            continue\n        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "child_then_guard_try_finally_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            g(y)\n        if q():\n            try:\n"
+        "                continue\n            finally:\n"
+        "                clean()\n        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "while_inner_else_try_finally_continue": (
+        "def f(xs):\n    for x in xs:\n        while c():\n"
+        "            if q():\n                break\n            g()\n"
+        "        else:\n            try:\n                continue\n"
+        "            finally:\n                clean()\n        post()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", True, ("fallthrough", "break"), ()),)),)),
+    "while_outer_inner_else_try_finally_continue": (
+        "def f():\n    while c():\n        for y in ys:\n"
+        "            if y:\n                break\n        else:\n"
+        "            try:\n                continue\n"
+        "            finally:\n                clean()\n        post()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", True, ("fallthrough", "break"), ()),)),)),
+    # A bare guard spelled on one line after a child: its stub
+    # jumps on the guard's line, with no later-line evidence, but
+    # sits before the remaining work the other branch reaches.
+    "child_then_bare_guard_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            g(y)\n        if q(): continue\n        post()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "pre_child_bare_guard_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        pre()\n"
+        "        for y in ys:\n            g(y)\n"
+        "        if q(): continue\n        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "while_child_bare_guard_continue": (
+        "def f(xs):\n    for x in xs:\n        while c():\n"
+        "            g()\n        if q(): continue\n        post()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "inner_else_work_bare_guard_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            g(y)\n        else:\n            h()\n"
+        "        if q(): continue\n        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "child_break_bare_guard_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            if y:\n                break\n            g(y)\n"
+        "        if q(): continue\n        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough", "break"), ()),)),)),
+    # Work before an inner ``else`` cleanup continue spelled on
+    # the ``try`` line: one marker line, so the clause is named
+    # by the break reaching the work its jump back skips.
+    "inner_else_work_try_finally_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            if y: break\n        else:\n            work()\n"
+        "            try: continue\n            finally: clean()\n"
+        "        post()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", True, ("fallthrough", "break"), ()),)),)),
+    "child_wrapper_then_guard_work_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        with cm():\n"
+        "            for y in ys:\n                g(y)\n"
+        "        if q():\n            work()\n            continue\n"
+        "        post()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "enclosing_handler_inner_while_with_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            while c():\n                if d():\n"
+        "                    with cm():\n                        continue\n"
+        "                g()\n        except ValueError:\n"
+        "            break\n        post()\n    k()\n    x = 1\n"
+        "    return x\n",
+        (("loop", False, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
+    "enclosing_handler_inner_for_with_continue": (
+        "def f(xs, ys):\n    for x in xs:\n        try:\n"
+        "            for y in ys:\n                if d():\n"
+        "                    with cm():\n                        continue\n"
+        "                g(y)\n        except ValueError:\n"
+        "            break\n        post()\n    k()\n    x = 1\n"
+        "    return x\n",
+        (("loop", False, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
+    "enclosing_handler_inner_finally_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            while c():\n                if d():\n"
+        "                    try:\n                        continue\n"
+        "                    finally:\n                        clean()\n"
+        "                g()\n        except ValueError:\n"
+        "            break\n        post()\n    k()\n    x = 1\n"
+        "    return x\n",
+        (("loop", False, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
+    "enclosing_handler_inner_try_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            while c():\n                if d():\n"
+        "                    try:\n                        continue\n"
+        "                    except TypeError:\n"
+        "                        h()\n                g()\n"
+        "        except ValueError:\n            break\n"
+        "        post()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
+    "enclosing_handler_return_inner_with_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            while c():\n                if d():\n"
+        "                    with cm():\n                        continue\n"
+        "                g()\n        except ValueError:\n"
+        "            return 9\n        post()\n    k()\n    x = 1\n"
+        "    return x\n",
+        (("loop", False, ("fallthrough", "return"),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
     "no_loop": (
         "def f(a):\n    if a:\n        return 1\n    return 2\n",
         ()),
@@ -1437,6 +1583,41 @@ class TestLoopRegionIdentity(unittest.TestCase):
                 problems = validate_loop_regions(graph, broken)
                 self.assertTrue(any(problem in item for item in problems),
                                 problems)
+
+    def test_validate_reports_out_of_graph_back_edge_and_header(self):
+        # A fabricated back-edge target (or header) outside the graph
+        # is a diagnostic, never an IndexError from the shared-
+        # condition walk indexing graph.blocks[target]; a negative
+        # target must not wrap to the last block either.
+        graph, tree = _tree(_SIGNATURES["for_break_continue_else"][0])
+        loop = tree.loops[0]
+        for target in (999, -1):
+            with self.subTest(target=target):
+                edge = dataclasses.replace(loop.back_edges[0],
+                                           target_block=target)
+                broken = RegionTree(
+                    (dataclasses.replace(
+                        loop, back_edges=(edge,) + loop.back_edges[1:]),),
+                    tree.roots)
+                problems = validate_loop_regions(graph, broken)
+                self.assertTrue(
+                    any("back-edge misses header" in item
+                        for item in problems), problems)
+        # The same bound on the header side, reached through a
+        # continue exit naming the fabricated header.
+        continue_exit = next(exit_ for exit_ in loop.exits
+                             if exit_.kind is ExitKind.CONTINUE)
+        broken = RegionTree(
+            (dataclasses.replace(
+                loop, header_block=999,
+                exits=(dataclasses.replace(continue_exit,
+                                           target_block=999),)),),
+            tree.roots)
+        problems = validate_loop_regions(graph, broken)
+        self.assertTrue(any("header outside graph" in item
+                            for item in problems), problems)
+        self.assertTrue(any("exit edge does not match" in item
+                            for item in problems), problems)
 
     def test_validate_rejects_forward_edge_as_back_edge(self):
         # A forward edge whose endpoints both sit in the body is body
