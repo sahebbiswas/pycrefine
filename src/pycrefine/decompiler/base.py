@@ -189,11 +189,39 @@ class DecompilerBase:
                     out.append(_replace(ins, opname="SET_ADD", opcode=-1, arg=1, argval=1, argrepr=""))
                     continue
                 if ins.opname == "STORE_ATTR":
-                    # del o.p.q: PUSH_NULL; <load o.p>; STORE_ATTR q
+                    # del o.p.q: PUSH_NULL; <receiver expr>; STORE_ATTR q.
+                    # The receiver may be call-computed (del factory().attr):
+                    # the call's own NULL/call sequence sits between the
+                    # marker and STORE_ATTR, so scan back over one balanced
+                    # receiver expression instead of stopping at CALL.
+                    def _effect(prev):
+                        name = prev.opname
+                        if name == "CALL":
+                            return (prev.arg or 0) + 2, 1
+                        if name in ("CALL_FUNCTION_EX", "CALL_KW"):
+                            return 2, 1
+                        if name == "LOAD_ATTR":
+                            return 1, 2 if (prev.arg or 0) & 1 else 1
+                        if name.startswith(("LOAD_", "COPY")) or name in (
+                                "PUSH_NULL", "KW_NAMES"):
+                            return 0, 2 if "_LOAD_" in name else 1
+                        if name.startswith("BUILD_"):
+                            return prev.arg or 0, 1
+                        if name.startswith(("BINARY_", "COMPARE_OP")) or name in (
+                                "CONTAINS_OP", "IS_OP"):
+                            return 2, 1
+                        if name.startswith("UNARY_") or name == "TO_BOOL":
+                            return 1, 1
+                        return None
+                    need = 1
                     j = len(out) - 1
-                    while j >= 0 and (out[j].opname.startswith(("LOAD_", "COPY", "BINARY_", "UNARY_")) or out[j].opname in ("COMPARE_OP", "TO_BOOL", "CONTAINS_OP", "IS_OP")):
+                    while j >= 0 and need > 0:
+                        effect = _effect(out[j])
+                        if effect is None:
+                            break
+                        need += effect[0] - effect[1]
                         j -= 1
-                    if j >= 0 and out[j].opname == "PUSH_NULL":
+                    if need == 0 and j >= 0 and out[j].opname == "PUSH_NULL":
                         from dataclasses import replace as _replace
                         del out[j]
                         out.append(_replace(ins, opname="DELETE_ATTR", opcode=-1))
