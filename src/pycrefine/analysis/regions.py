@@ -21,19 +21,75 @@ cleanup transfers are not classified here; handler ownership is ``TryRegion``'s
 (#461), and an edge serving a protected interval inside a loop is not a loop exit.
 
 Known limits, stated rather than guessed around, each tracked separately
-(#532, #534, #536) before emission migration: a ``continue`` written as the body's last statement
-or after another statement in its guard block is not reliably distinguished
-from body-end flow; a conditional branch out of the body to the loop's merge
-is reported as ``break`` whether the source spelled ``break`` or a guard the
-compiler lowered to the same edge; where the compiler threads ``break``
-straight to the following ``return`` block, that exit can read as ``return``
-on some layouts; a rotated ``while`` (3.12+ duplicates the condition at the
-body end) recovers with the body entry as header; comprehensions inlined on
-3.12+, ``SEND`` delegation loops and ``async for`` also carry back-edges and
-can recover as loops or extra nesting, since the evidence vocabulary does not
-yet name them; an explicit ``continue`` in an except clause is not reported,
-being indistinguishable from the handler's fallthrough jump back (#536). Shapes with no reachable back-edge recover no loop. Identity
-is claimed only for the shapes the tests assert on every layout.
+(#532, #534, #536, #539, #540, #541) before emission migration. A rotated
+``while`` is recognised structurally: a condition DAG (compound ``and`` /
+``or`` conditions included) from the header to the body entry and the
+fallthrough after the body, mirrored by a duplicated DAG at the body end
+jumping back to the body entry; the two headers fold into one loop only
+when every back-edge to the body entry comes from that duplicated DAG, so
+a genuine inner header is not folded away. An explicit ``continue`` is
+recognised by its guard witness -- the guard's other branch reaches remaining
+body work flowing back to the header, or only an exit guard after an explicit
+stub jumping on a later line than its guard -- so the cleanup copies of a
+terminal return arm, however many ``with`` layers deep, are body-end flow, not
+a continue, even when the guard's else arm holds the remaining work: the arm
+must also reach the jumping block by normal flow, which a terminal arm's
+copies do only on the suppressed-exception path. An else-arm ``continue``
+threaded into its guard on the SETUP layout is named by the dead jump stub
+that threading leaves before the remaining work. Work before an explicit
+``continue`` is named by the jump's own line, later than the work's, where a
+branch-end arm's jump sits on the work's line; branching work before a
+``break`` is named by the pop stub inside the would-be terminal region, not
+only at its entry. A guard is not a condition DAG: its arm sits before the
+remaining body where a genuine fallthrough sits after it, a duplicated
+condition is entered from a preheader condition, and an else-arm ``break``
+threaded to the tail is named by the ``while True`` head marker or the dead
+jump stub threading leaves, a compound chain's later blocks branching on its
+first block's line where a guard after a genuine condition branches later; a
+later break guard reaches the same tail from after the dead stub, where a
+genuine condition's else-break guard sits before it, and a final break
+guard's ``NOP``-only arm falling into the tail is not a return arm. A
+``while True`` guard header folds with its pass-through header (either arm
+continuing, a compound/cleanup continue guard, or one after an inner loop),
+so it recovers as one loop rather than a phantom child, and its break /
+return arms through cleanup are exits: the inline cleanup copy jumps to the
+merge tail, and a break threaded straight to that tail is named by the tail
+starting at least two lines past the guard, the ``break`` statement sitting
+between. What remains indistinguishable: a bare ``continue`` as the body's
+last statement (body-end flow on every layout), a guarded one as the last
+statement (body-end in a ``for`` loop and on non-rotated layouts, a continue
+on rotated layouts), a ``continue`` on its guard's line with only an exit
+guard after it, a ``continue`` whose other arm breaks, leaving the remaining
+work unreachable, a guard whose arm is the last statement (``if x: g()`` is
+the same CFG as ``if not x: continue; g()`` on some layouts), work and
+``continue`` on one line (``if x: g(); continue``, whose jump sits on the
+work's line like a branch-end arm's), and a conditional branch out of the body
+to the loop's merge, reported as ``break`` whether the source spelled
+``break`` or a guard the compiler lowered to the same edge. Where the
+compiler threads ``break`` straight to the following tail, that exit can still
+read as ``return`` on some layouts (#534) -- the loop-``else`` terminal
+variants, one-line break, semicolon tail and work before the break included,
+are distinguished by the CFG's pop-stub line signal, but a ``while`` break, a
+break with no ``else`` and a break threaded through cleanup have no such
+marker; a ``while True`` break threaded to an implicit or bare tail likewise
+reads as ``return`` on some layouts, the tail carrying no work to name it. A
+``while True`` guard whose ``else`` arm returns with no work after it reads
+as fallthrough on the SETUP layout, the arm sitting where a condition's
+fallthrough would. Comprehensions inlined on 3.12+, ``SEND`` delegation loops
+and ``async for`` also carry back-edges and can recover as loops or extra
+nesting, since the evidence vocabulary does not yet name them (#532); an
+explicit ``continue`` in an except clause is not reported, being
+indistinguishable from the handler's fallthrough jump back (#536), and a
+``continue`` written inside a ``finally`` body is not reliably distinguished
+either; a loop inside a ``finally`` body recovers once per cleanup copy
+(#539); loops sharing one header block -- nested ``while True`` on 3.9, and a
+nested rotated ``while`` whose inner condition is the outer body entry --
+recover with merged or shifted identity (#540); ``else: pass`` with a break
+reads as no ``else`` on 3.9, where the clause optimises away entirely, and an
+``else`` that continues an outer loop reads as no ``else`` on every layout.
+Shapes with no reachable back-edge recover no loop (#541): an outer loop
+whose inner loop's ``else`` breaks out of it vanishes, only the inner loop
+recovering. Identity is claimed only for shapes tests assert on every layout.
 
 The semantic-identity harness skeleton (#464) is :func:`semantic_signature`: a
 nested tuple of region shape and exit kinds with no offsets, block identities or
@@ -46,6 +102,12 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind, ExitKind
+from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
+from .loop_shape import (_DagContext, _LoopShape, _guard_header_fold,
+                         _condition_dag, _condition_shape,
+                         _dead_break_stub, _duplicated_dag,
+                         _duplicated_shape, _inside_body_span,
+                         _natural_core, _reachable_from)
 
 
 @dataclass(frozen=True)
@@ -68,8 +130,8 @@ class LoopRegion:  # pylint: disable=too-many-instance-attributes
 
     ``identity`` is canonical order by header offset within one code object;
     it is not part of the semantic signature. ``body_blocks`` includes the
-    header. ``has_orelse`` records a header exit distinct from every break
-    target, which is where an ``else`` clause sits.
+    header. ``has_orelse`` records a fallthrough exit the break chain cannot
+    reach, which is where an ``else`` clause sits.
     """
 
     identity: int
@@ -124,64 +186,77 @@ def _dominators(graph: ControlFlowGraph) -> Dict[int, Set[int]]:
                 changed = True
     return dominators
 
-def _postdominators(graph: ControlFlowGraph) -> Dict[int, Set[int]]:
-    """Post-dominator sets over non-reraise paths, with a virtual exit.
 
-    Cleanup transfers and bare re-raises are ignored: a handler's re-raise
-    path bypasses the loop merge, but it is not a loop exit, and counting it
-    would stop the merge post-dominating the header when a handler break is
-    the loop's only real exit.
-    """
-    reraise_only = {edge.source_block for edge in graph.edges
-                    if edge.exit_kind is ExitKind.RERAISE
-                    and edge.source_block is not None}
-    reachable = [block.identity for block in graph.blocks
-                 if block.reachable and block.identity not in reraise_only]
-    successors = {identity: {edge.target_block for edge in graph.edges
-                             if edge.source_block == identity
-                             and edge.target_block is not None
-                             and edge.kind is not EdgeKind.CLEANUP
-                             and edge.target_block not in reraise_only}
-                  for identity in reachable}
-    exit_id = len(graph.blocks)
-    post = {identity: set(reachable) | {exit_id} for identity in reachable}
-    changed = True
-    while changed:
-        changed = False
-        for identity in reversed(reachable):
-            succ = [post[succ] for succ in successors[identity] if succ in post]
-            new = set.intersection(*succ) if succ else {exit_id}
-            new.add(identity)
-            if new != post[identity]:
-                post[identity] = new
-                changed = True
-    return post
 
-def _natural_body(graph: ControlFlowGraph, header: int,
-                  back_sources: Sequence[int],
-                  dominators: Dict[int, Set[int]],
-                  postdominators: Dict[int, Set[int]]) -> Set[int]:
-    """The loop body: natural loop plus exit branches the header dominates.
 
-    Reverse reachability from the back-edge sources gives the natural loop, but
-    a ``return``/``raise`` branch inside the body never reaches a back-edge
-    source; the terminal-branch expansion below adds those. No offset window
-    is used: a handler jump back from a cold offset would otherwise swallow
-    the post-loop merge and any following loop.
-    """
-    body = {header}
-    work = [source for source in back_sources if source != header]
+def _can_reach_header(graph: ControlFlowGraph, start: int, header: int,
+                      barriers: Set[int]) -> bool:
+    """Whether ``start`` reaches ``header`` without passing a barrier."""
+    seen: Set[int] = set()
+    work = [start]
     while work:
         identity = work.pop()
-        if identity in body or not graph.blocks[identity].reachable:
+        if identity == header:
+            return True
+        if identity in seen or identity in barriers:
             continue
-        body.add(identity)
-        work.extend(graph.blocks[identity].predecessors)
-    # Handler sections of intervals starting in the body are body code: a
-    # break/return written in an except clause is a loop exit. But when the
-    # handler break is the loop's only exit, the handler entry dominates the
-    # merge and everything after it; blocks reachable from a handler exit
-    # target outside the natural body are post-loop code, not handler code.
+        seen.add(identity)
+        work.extend(graph.blocks[identity].successors)
+    return False
+
+
+def _fallthrough_targets(graph: ControlFlowGraph, header: int,
+                         body: Set[int]) -> Set[int]:
+    """The header's exit targets, plus a rotated while's preheader exit.
+
+    A target inside the body is not a fallthrough: a ``while True`` head
+    merged with its first guard branches conditionally into the body
+    arm, and seeding the post-loop tail there would prune the arm's
+    terminal blocks out of the body and read them as breaks.
+    """
+    # A while-True guard header branches to a stub straight back to
+    # itself (the continue arm, or the closing stub beside a terminal
+    # arm) and to the other arm; that other arm is remaining body or
+    # a break/terminal arm, not the loop's fallthrough. A condition
+    # header's body entry is body work, not a stub back to the header.
+    guard_header = any(
+        edge.source_block == header and edge.target_block is not None
+        and edge.polarity is not None
+        and (edge.target_block == header
+             or (edge.target_block in graph.jump_stub_blocks
+                 and graph.blocks[edge.target_block].successors == (header,)))
+        for edge in graph.edges)
+    if guard_header or header in graph.head_marker_blocks:
+        return set()
+    # An else-arm break/return guard merged into the header branches
+    # conditionally to its arm before the remaining body; that arm is
+    # a break/return exit, not the fallthrough after the body.
+    return {edge.target_block for edge in graph.edges
+            if edge.kind is EdgeKind.CONDITIONAL
+            and edge.target_block is not None
+            and edge.target_block != header
+            and edge.target_block not in body
+            and not _inside_body_span(graph, header, edge.target_block,
+                                      body)
+            and not _dead_break_stub(
+                graph, edge.target_block,
+                {header} | {pred for pred in
+                            graph.blocks[header].predecessors
+                            if pred not in body})
+            and (edge.source_block == header
+                 or (edge.source_block in graph.blocks[header].predecessors
+                     and edge.source_block not in body))}
+
+
+def _handler_blocks(graph: ControlFlowGraph, body: Set[int],
+                    dominators: Dict[int, Set[int]]) -> Set[int]:
+    """Blocks dominated by a handler entry whose interval starts in the body.
+
+    A break/return written in an except clause is a loop exit, so handler
+    code is body code. When the handler exit is the loop's only exit, the
+    handler entry also dominates the merge and everything after it; the
+    caller prunes that post-loop tail back out.
+    """
     handler_blocks: Set[int] = set()
     for interval in graph.intervals:
         start = graph.block_at(interval.start)
@@ -191,66 +266,271 @@ def _natural_body(graph: ControlFlowGraph, header: int,
         handler_blocks.update(
             block.identity for block in graph.blocks
             if entry.identity in dominators.get(block.identity, ()))
-    exit_targets = {edge.target_block for edge in graph.edges
-                    if edge.source_block in handler_blocks
-                    and edge.target_block is not None
-                    and edge.target_block not in body
-                    and edge.target_block not in handler_blocks}
-    merge_reachable = _reachable_from(graph, header, exit_targets)
-    # Blocks post-dominating the header are the merge and beyond, however
-    # completely the handler entry dominates them.
-    postdominating = postdominators.get(header, set()) - {header}
-    merge_reachable.update(postdominating)
-    body.update(handler_blocks - merge_reachable)
-    # Handler blocks on the only exit path post-dominate the header too, but
-    # they are handler code (the break jump itself); only the terminal merge
-    # block they jump to is post-loop code.
-    body.update(block for block in handler_blocks & postdominating
-                if graph.blocks[block].successors)
-    # A return/raise branch may sit past the closing jump (the compiler places
-    # it after the body on some layouts); it is body code when a branch from
-    # the body reaches it, unlike a break target, which is the merge. Seed
-    # the merge from every loop-exit target: header and preheader conditionals
-    # and handler exit targets.
-    fallthrough_targets = {edge.target_block for edge in graph.edges
-                           if edge.kind is EdgeKind.CONDITIONAL
-                           and edge.target_block is not None
-                           and edge.target_block != header
-                           and (edge.source_block == header
-                                or (edge.source_block in
-                                    graph.blocks[header].predecessors
-                                    and edge.source_block not in body))}
-    merge_reachable.update(_reachable_from(graph, header, fallthrough_targets))
+    return handler_blocks
+
+
+def _reraise_only(graph: ControlFlowGraph, identity: int) -> bool:
+    """Whether a block only re-raises: a handler wrapper leaf, not a merge."""
+    outgoing = [edge for edge in graph.edges if edge.source_block == identity]
+    return bool(outgoing) and all(
+        edge.is_exit and edge.exit_kind is ExitKind.RERAISE for edge in outgoing)
+
+
+def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
+    """First post-loop blocks: the fallthrough target and handler break merges.
+
+    A handler break jumps (through any cleanup copy, whose entry is an
+    interval end and is body code, not the merge) to the merge. That jump
+    target seeds the post-loop tail even when the handler entry dominates
+    it, which is what stops a following loop being recovered as a child.
+    A jump to a handler-internal merge that dominates the true merge, or
+    to a block that flows back to the header, is handler code, not a seed.
+    """
+    graph, header, body, shape = ctx.graph, ctx.header, ctx.body, ctx.shape
+    dominators = ctx.dominators
+    seeds = {shape.fallthrough_block} if shape is not None \
+        else _fallthrough_targets(graph, header, body)
+    barriers = dominators.get(header, set()) - {header}
+    interval_ends = set()
+    for interval in graph.intervals:
+        start = graph.block_at(interval.start)
+        if start is not None and start.identity in body | handler_blocks:
+            interval_ends.add(interval.end)
+    candidates: Set[int] = set()
+    exit_candidates: Set[int] = set()
     for edge in graph.edges:
-        if _is_exit_branch(graph, edge, header, body, merge_reachable):
-            body.add(edge.target_block)  # type: ignore[arg-type]
-    return body
+        if edge.source_block not in handler_blocks or edge.target_block is None:
+            continue
+        if edge.target_block in body or edge.target_block == header:
+            continue
+        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
+                or edge.target_block == edge.source_block + 1:
+            continue  # only a non-sequential unconditional jump can be a break
+        if graph.blocks[edge.target_block].start_offset in interval_ends:
+            continue  # a cleanup copy the break/return passes through
+        if _can_reach_header(graph, edge.target_block, header, barriers):
+            continue  # handler fallthrough flow back to the header
+        if _reraise_only(graph, edge.target_block):
+            continue  # the handler wrapper's re-raise leaf is not the merge;
+            # seeding it would prune it from the body and read the jump to
+            # it as a break (conditional finally / try inside finally, 3.9)
+        candidates.add(edge.target_block)
+        if edge.source_block in graph.pop_stub_blocks or \
+                graph.blocks[edge.source_block].start_offset in interval_ends:
+            exit_candidates.add(edge.target_block)
+    if exit_candidates:
+        # A handler break leaves through its pop stub (``POP_EXCEPT`` and a
+        # jump) or a cleanup copy (break through with/finally inside the
+        # handler); that jump's target is the merge. Downstream jumps in
+        # the code after the loop (a wrapped following loop's cleanup, a
+        # following loop-else merge) are exit candidates too, but the merge
+        # dominates them, so only undominated exit candidates seed: keeping
+        # the tail instead would recover the following loop as a child.
+        # Handler-internal merges are jumped to from arm code, not from a
+        # stub or cleanup copy, so they drop out here as well. Sequential
+        # handler-break loops seed at the first merge, whose reachable tail
+        # covers the rest.
+        # A break through a finally copy inside the handler jumps from
+        # copy code that is neither stub nor interval-end entry on the
+        # SETUP layout; its merge is still the single-predecessor candidate
+        # dominating the downstream exit candidates. A handler-internal
+        # merge has several predecessors (both arms), so it does not
+        # qualify and the exit candidate after it seeds instead.
+        single = {candidate for candidate in candidates
+                  if len(graph.blocks[candidate].predecessors) == 1
+                  and any(candidate in dominators.get(other, ())
+                          for other in exit_candidates)}
+        pool = exit_candidates | single
+        seeds.update(candidate for candidate in pool
+                     if not any(other != candidate
+                                and other in dominators.get(candidate, ())
+                                for other in pool))
+        return seeds
+    seeds.update(candidate for candidate in candidates
+                 if not any(other != candidate
+                            and candidate in dominators.get(other, ())
+                            for other in candidates))
+    return seeds
 
 
-def _reachable_from(graph: ControlFlowGraph, header: int,
-                    seeds: Set[int]) -> Set[int]:
-    """Blocks reachable from ``seeds`` without passing the loop header."""
-    seen = set(seeds)
-    work = list(seeds)
+def _pure_exit_stub(graph: ControlFlowGraph, identity: int) -> bool:
+    """Whether a block is only a return/raise stub (value already computed).
+
+    A pop stub carrying a threaded tail (``k(); return 2`` merged into the
+    pop's block) is merge code, not a pure exit stub.
+    """
+    return len(graph.blocks[identity].offsets) <= 3 and any(
+        edge.source_block == identity and edge.is_exit
+        and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
+        for edge in graph.edges)
+
+
+def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
+    """Whether a block in ``region`` jumps on to merge-like code.
+
+    That is a break passing through finally/with cleanup to the merge (the
+    code after the loop, which then returns), not a terminal branch: the
+    inline cleanup copy a guard arm holds (``try: break`` / ``finally:
+    cleanup()`` as the first body statement) is not an interval-end
+    entry, so the jump to the tail is the signal, wherever in the
+    region it sits. A return/raise through cleanup instead ends in
+    the copy, falls through sequentially into the next cleanup copy,
+    or jumps to a pure exit stub or the next cleanup copy; those
+    jumps do not reject the region.
+    """
+    interval_ends = {interval.end for interval in graph.intervals}
+    for edge in graph.edges:
+        if edge.source_block not in region or edge.target_block not in region:
+            continue
+        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
+                or edge.target_block == edge.source_block + 1:
+            continue
+        target = edge.target_block
+        if graph.blocks[target].start_offset in interval_ends \
+                or _pure_exit_stub(graph, target):
+            continue  # the next cleanup copy, or the return/raise stub
+        predecessors = graph.blocks[target].predecessors
+        if len(predecessors) >= 2 and all(
+                predecessor in region for predecessor in predecessors) \
+                and target - 1 in predecessors:
+            continue  # a join of the arm's own branches (a ternary
+            # work arm joining at its store/return, sequentially
+            # after one arm), not the merge tail both cleanup arms
+            # jump to
+        return True
+    return False
+
+
+def _terminal_region(graph: ControlFlowGraph, target: int,
+                     forbidden: Set[int]) -> Optional[Set[int]]:
+    """The return/raise branch region at ``target``, or ``None``.
+
+    A branch out of the body whose every path leaves the code object --
+    ``return 1 if y else 2``, a raise arm, a cleanup copy ending in
+    ``return`` -- is body code however many blocks it spans and whether
+    the guard sits in the header block. A region reaching the merge, the
+    header or body code is not terminal: that is a break or body flow.
+    """
+    region: Set[int] = set()
+    work = [target]
+    exits = False
     while work:
         identity = work.pop()
-        for successor in graph.blocks[identity].successors:
-            if successor != header and successor not in seen:
-                seen.add(successor)
-                work.append(successor)
-    return seen
+        if identity in region:
+            continue
+        if identity in forbidden or not graph.blocks[identity].reachable:
+            return None
+        region.add(identity)
+        leaves = True
+        for edge in graph.edges:
+            if edge.source_block != identity:
+                continue
+            if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
+                continue  # handler ownership is TryRegion's (#461)
+            if edge.is_exit:
+                if edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE):
+                    exits = True
+                continue
+            if edge.target_block is None:
+                return None
+            leaves = False
+            work.append(edge.target_block)
+        if leaves and not any(
+                edge.source_block == identity and edge.is_exit
+                and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
+                for edge in graph.edges):
+            return None  # a leaf that only re-raises is a handler wrapper
+    if not exits or _cleanup_jump_out(graph, region):
+        return None
+    if any(identity in graph.pop_stub_blocks for identity in region):
+        # Branching work before a break duplicates the threaded tail
+        # into each arm (or joins at the pop): the pop stub inside
+        # the region is the break's iterator pop beside the tail,
+        # not a return arm. A return arm's pop shares the return's
+        # line and is not a pop stub.
+        return None
+    return region
 
-def _is_exit_branch(graph: ControlFlowGraph, edge: BlockEdge, header: int,
-                    body: Set[int], merge_reachable: Set[int]) -> bool:
-    if edge.source_block not in body or edge.source_block == header:
+
+def _threaded_tail_skip(graph: ControlFlowGraph, edge: BlockEdge,
+                        back_sources: Sequence[int]) -> bool:
+    """Whether a branch target is the tail a break guard threads to.
+
+    The tail sits after the closing back-edge source; a short exit
+    block a guard-only branch reaches is a return arm (a try/except
+    arm whose return starts two lines past its guard), not a tail.
+    """
+    if edge.target_block not in graph.threaded_tail_blocks:
         return False
-    if edge.target_block is None or edge.target_block in body:
+    target = graph.blocks[edge.target_block]
+    if target.start_offset <= max(
+            (graph.blocks[source].start_offset for source in back_sources),
+            default=-1):
         return False
-    if edge.target_block in merge_reachable:
-        return False
-    if edge.kind is not EdgeKind.CONDITIONAL and edge.polarity is None:
-        return False
-    return not graph.blocks[edge.target_block].successors
+    return edge.source_block not in graph.guard_only_blocks \
+        or len(target.offsets) > 4 or bool(target.successors)
+
+
+def _natural_body(graph: ControlFlowGraph, header: int,
+                  back_sources: Sequence[int],
+                  dominators: Dict[int, Set[int]],
+                  shape: Optional[_LoopShape] = None) -> Set[int]:
+    """The loop body: natural loop, handler code and terminal branches.
+
+    Reverse reachability from the back-edge sources gives the natural loop,
+    but a ``return``/``raise`` branch inside the body never reaches a
+    back-edge source, and handler code is reached by exception transfer;
+    both are added below, with the post-loop tail the handler entry may
+    dominate pruned back out. No offset window is used: a handler jump
+    back from a cold offset would otherwise swallow the post-loop merge
+    and any following loop.
+    """
+    body = _natural_core(graph, header, back_sources)
+    barriers = dominators.get(header, set()) - {header}
+    handler_blocks = _handler_blocks(graph, body, dominators)
+    seeds = _merge_seeds(
+        _LoopContext(graph, header, body, shape, dominators), handler_blocks)
+    post_loop = _reachable_from(graph, header, seeds, barriers)
+    body.update(handler_blocks - post_loop)
+    # Terminal branches: a guarded return/raise arm, from the header block
+    # or any body/handler block, spanning as many blocks as it needs. A
+    # jump stub straight to the merge is a break, not a terminal branch;
+    # where the compiler threads that break to the following return block
+    # the two are the same shape and the exit can read as return (#534).
+    terminal_added: Set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        for edge in graph.edges:
+            if edge.source_block not in body or edge.target_block is None:
+                continue
+            # A guarded arm branches to the terminal region; a return/raise
+            # through with/finally/try-else cleanup instead falls through
+            # unconditionally from body code into the cleanup copy that
+            # ends in the exit, so unconditional edges count too. The
+            # post-loop tail is forbidden either way, which is what stops
+            # body flow into the merge reading as a terminal branch.
+            if edge.target_block in graph.pop_stub_blocks \
+                    or edge.target_block in graph.jump_stub_blocks \
+                    or _threaded_tail_skip(graph, edge, back_sources):
+                continue  # a break/handler stub or the tail a break
+                # guard threads to, not a return arm
+            if edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL) \
+                    or edge.target_block in body \
+                    or edge.target_block in post_loop:
+                continue
+            region = _terminal_region(
+                graph, edge.target_block,
+                (body - terminal_added) | post_loop | barriers | {header})
+            if region is not None:
+                # Arms sharing one cleanup copy (a ternary return through
+                # with) reach a block an earlier arm already added; that
+                # block is terminal code, not the body flow the forbidden
+                # set exists to keep out.
+                terminal_added.update(region)
+                body.update(region)
+                changed = True
+    return body
 
 
 def _closing_back_edge(back_edges: Sequence[BlockEdge]) -> Optional[BlockEdge]:
@@ -265,50 +545,73 @@ def _closing_back_edge(back_edges: Sequence[BlockEdge]) -> Optional[BlockEdge]:
     return max(back_edges, key=lambda edge: edge.source_offset)
 
 
-def _is_continue(graph: ControlFlowGraph, edge: BlockEdge,
-                 closing: Optional[BlockEdge]) -> bool:
-    """Whether a back-edge is an explicit continue rather than body-end flow.
+def _has_orelse(graph: ControlFlowGraph, header: int,
+                exits: Sequence[LoopExit],
+                dominators: Dict[int, Set[int]]) -> bool:
+    """Whether the fallthrough exit lands in an ``else`` clause.
 
-    The closing edge may be a conditional guard lowered straight to the
-    header at the body end. Branch-end jumps back (both arms of an ``if`` in the
-    body jumping to the header) carry body code in their source block; an
-    explicit ``continue`` under a guard is a block holding only the jump and
-    its stack cleanup. A
-    conditional back-edge is a guard the compiler lowered straight to the
-    header, not a continue statement.
+    The break chain -- through any ``finally``/``with`` cleanup copy --
+    reaches the merge, skipping the ``else``; so an ``else`` is a
+    fallthrough target the break chain cannot reach, however short its
+    body. The one fallthrough target that is not an ``else`` on that
+    evidence is the bare ``END_FOR`` cleanup stub falling into the merge,
+    which the CFG names in ``cleanup_blocks``: a short ``else`` body and
+    that stub are the same CFG shape. Without a break, an ``else`` clause
+    is indistinguishable from the code after the loop.
     """
-    if edge is closing or edge.kind is not EdgeKind.BACK:
-        return False
-    return edge.source_block is not None and \
-        len(graph.blocks[edge.source_block].offsets) <= 3
-
-
-def _has_orelse(graph: ControlFlowGraph, exits: Sequence[LoopExit]) -> bool:
     break_targets = {exit_.target_block for exit_ in exits
-                     if exit_.kind is ExitKind.BREAK}
+                     if exit_.kind is ExitKind.BREAK
+                     and exit_.target_block is not None}
     if not break_targets:
         return False
-    merge = set(break_targets)
-    for break_target in break_targets:
-        if break_target is not None:
-            merge.update(graph.blocks[break_target].successors)
+    barriers = dominators.get(header, set()) - {header}
+    break_reachable = _reachable_from(graph, header, break_targets, barriers)
     for exit_ in exits:
         if exit_.kind is not ExitKind.FALLTHROUGH \
-                or exit_.target_block in merge \
-                or exit_.target_block is None:
+                or exit_.target_block is None \
+                or exit_.target_block in break_reachable:
             continue
         target = graph.blocks[exit_.target_block]
-        # A bare cleanup block (END_FOR and friends) falling into the break
-        # merge is not an else clause; without a break, an else clause is
-        # indistinguishable from the code after the loop.
-        if not (len(target.offsets) <= 2 and set(target.successors) <= merge):
-            return True
+        if exit_.target_block in graph.cleanup_blocks:
+            # The END_FOR stub, possibly through a handler pop stub, to the
+            # merge or back to an outer header: an inner loop with no else
+            # of its own, not an else clause.
+            terminal: Set[int] = set()
+            work = [exit_.target_block]
+            seen: Set[int] = set()
+            while work:
+                identity = work.pop()
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                for edge in graph.edges:
+                    if edge.source_block != identity \
+                            or edge.target_block is None \
+                            or edge.kind in (EdgeKind.EXCEPTION,
+                                             EdgeKind.CLEANUP):
+                        continue  # the wrapper re-raise is not where the
+                        # stub's own flow lands
+                    successor = edge.target_block
+                    if successor in graph.cleanup_blocks \
+                            or successor in graph.pop_stub_blocks:
+                        work.append(successor)
+                    else:
+                        terminal.add(successor)
+            if terminal <= break_reachable | barriers | {header}:
+                continue
+        if len(target.offsets) <= 3 and set(target.successors) \
+                and set(target.successors) <= barriers | {header}:
+            continue  # a bare jump stub back to an outer header (an inner
+            # loop with no else; an else continuing the outer loop is the
+            # same shape and reads as no else)
+        return True
     return False
 
 
 def _classify_edge(edge: BlockEdge, body: Set[int],
                    fallthrough_targets: Set[int],
-                   source_in_handler: bool) -> Optional[LoopExit]:
+                   source_in_handler: bool,
+                   shape: Optional[_LoopShape] = None) -> Optional[LoopExit]:
     if edge.source_block is None or edge.source_block not in body:
         return None
     if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
@@ -324,19 +627,24 @@ def _classify_edge(edge: BlockEdge, body: Set[int],
     if edge.is_back:
         kind = ExitKind.BREAK
     elif edge.target_block in fallthrough_targets and (
-            edge.kind is EdgeKind.CONDITIONAL or edge.polarity is not None):
+            edge.kind is EdgeKind.CONDITIONAL or edge.polarity is not None) \
+            and (shape is None or edge.source_block
+                 in shape.condition_blocks + shape.duplicated_blocks):
         # The header's own exit, or a rotated while's duplicated condition
-        # at the body end exiting to the same target.
+        # at the body end exiting to the same target. A guard in the body
+        # branching to that same target is a break threaded straight to
+        # the tail/else merge, not a second fallthrough.
         kind = ExitKind.FALLTHROUGH
     else:
         kind = ExitKind.BREAK
     return LoopExit(kind, edge.source_block, edge.target_block, edge)
 
 
-def _classify_exits(graph: ControlFlowGraph, header: int, body: Set[int],
-                    back_edges: Sequence[BlockEdge],
-                    dominators: Dict[int, Set[int]]) -> Tuple[LoopExit, ...]:
+def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge]
+                    ) -> Tuple[LoopExit, ...]:
     """Classify every edge leaving the body, plus non-closing back-edges."""
+    graph, header, body, shape = ctx.graph, ctx.header, ctx.body, ctx.shape
+    dominators = ctx.dominators
     exits: List[LoopExit] = []
     handler_entries = set()
     for interval in graph.intervals:
@@ -351,36 +659,101 @@ def _classify_exits(graph: ControlFlowGraph, header: int, body: Set[int],
 
     closing = _closing_back_edge(
         [edge for edge in back_edges if not in_handler(edge.source_block)])
+    ctx = _LoopContext(graph, header, body, shape, dominators,
+                       _cleanup_copy_blocks(graph, body, shape),
+                       handler_entries)
     for edge in back_edges:
         if in_handler(edge.source_block):
             continue  # handler fallthrough jump back, not a continue statement
-        if edge.source_block is not None and _is_continue(graph, edge, closing):
+        if edge.source_block is not None and _is_continue(ctx, edge, closing):
             exits.append(LoopExit(ExitKind.CONTINUE, edge.source_block, header, edge))
 
-    # The header's exit, plus a rotated while's preheader condition exiting
-    # to the same merge from just outside the body.
-    fallthrough_targets = {edge.target_block for edge in graph.edges
-                           if edge.kind is EdgeKind.CONDITIONAL
-                           and edge.target_block is not None
-                           and edge.target_block != header
-                           and (edge.source_block == header
-                                or (edge.source_block in
-                                    graph.blocks[header].predecessors
-                                    and edge.source_block not in body))}
+    fallthrough_targets = {shape.fallthrough_block} if shape is not None \
+        else _fallthrough_targets(graph, header, body)
     for edge in graph.edges:
-        # A handler break block may post-dominate the header and so sit
-        # outside the body; its jump to the merge is still the break exit.
-        if edge.source_block not in body and not (
-                in_handler(edge.source_block) and edge.target_block is not None):
+        if edge.source_block not in body:
             continue
-        classified = _classify_edge(edge, body | {edge.source_block or -1},
-                                    fallthrough_targets,
-                                    in_handler(edge.source_block))
+        classified = _classify_edge(edge, body, fallthrough_targets,
+                                    in_handler(edge.source_block), shape)
         if classified is not None:
             exits.append(classified)
     exits.sort(key=lambda exit_: (exit_.kind.value, exit_.source_block,
                                   -1 if exit_.target_block is None else exit_.target_block))
     return tuple(exits)
+
+
+def _merge_rotated_headers(graph: ControlFlowGraph,
+                           by_header: Dict[int, List[BlockEdge]],
+                           dominators: Dict[int, Set[int]]
+                           ) -> Dict[int, _LoopShape]:
+    """Fold a rotated ``while``'s two headers into one loop, in place.
+
+    On rotated layouts the condition is duplicated at the body end and the
+    closing jump goes to the body entry, while a ``continue`` jumps to the
+    condition block: two back-edge targets, one loop. The pair is
+    recognised by the two DAGs -- the condition DAG from the header to the
+    body entry and fallthrough, and the duplicated DAG at the body end
+    jumping back to the body entry -- with every back-edge to the body
+    entry coming from the duplicated DAG. A genuine inner loop header
+    fails that last test: its closing and continue back-edges come from
+    inner body code. The body entry may itself be a guard block, a try
+    entry or an inner condition block; only the DAGs matter. Innermost
+    pairs fold first, so nested rotated loops keep the inner loop's
+    identity and the outer loop then reads its own duplicated closing
+    flow through the inner condition block (see recover_loop_regions).
+    Without a continue to the condition block there is only the body
+    entry header and nothing to fold. Returns the folded loops' shapes.
+
+    A ``while True`` whose first statement is a continue guard splits
+    the same way on some layouts: a pass-through header block, the
+    guard as a second header targeted by the closing jump, and the
+    continue jumping to the pass-through header. That pair folds too,
+    with no shape: the guard's arm (a stub, work then continue, or a
+    cleanup copy) sits before the remaining body and jumps straight
+    back to the pass-through header, where a genuine inner condition
+    header's fallthrough stub sits after its body.
+    """
+    shapes: Dict[int, _LoopShape] = {}
+    while True:
+        guard_fold = _guard_header_fold(graph, by_header, dominators)
+        if guard_fold is not None:
+            header, guard = guard_fold
+            by_header[header].extend(by_header.pop(guard))
+            shapes.pop(guard, None)
+            continue
+        candidates = []
+        for header in by_header:
+            for body_entry in by_header:
+                if body_entry == header:
+                    continue
+                core = _natural_core(
+                    graph, header,
+                    [edge.source_block for edge in by_header[header]
+                     if edge.source_block is not None]) | _natural_core(
+                    graph, body_entry,
+                    [edge.source_block for edge in by_header[body_entry]
+                     if edge.source_block is not None])
+                ctx = _DagContext(graph, dominators, set(by_header), core)
+                dag = _condition_dag(ctx, header, body_entry)
+                if dag is None:
+                    continue
+                blocks, fallthrough = dag
+                duplicated = _duplicated_dag(
+                    ctx, body_entry, fallthrough, by_header[body_entry], True)
+                if duplicated is None:
+                    continue
+                dup_blocks, dup_stubs, _used = duplicated
+                shape = _LoopShape(tuple(sorted(blocks)), body_entry,
+                                   fallthrough, tuple(sorted(dup_blocks)),
+                                   tuple(sorted(dup_stubs)))
+                candidates.append((graph.blocks[header].start_offset,
+                                   header, body_entry, shape))
+        if not candidates:
+            return shapes
+        _offset, header, body_entry, shape = max(candidates)
+        by_header[header].extend(by_header.pop(body_entry))
+        shapes[header] = shape
+        shapes.pop(body_entry, None)
 
 
 def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
@@ -391,7 +764,6 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
     compiler emitted (unreachable sources) recover nothing.
     """
     dominators = _dominators(graph)
-    postdominators = _postdominators(graph)
     by_header: Dict[int, List[BlockEdge]] = {}
     for edge in graph.edges:
         if not edge.is_back or not edge.connects_blocks:
@@ -406,12 +778,51 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
             continue  # a jump back to a merge the header does not dominate
             # (handler cleanup to post-loop code) is not a loop back-edge
         by_header.setdefault(edge.target_block, []).append(edge)
+    by_target = {header: list(edges) for header, edges in by_header.items()}
+    shapes = _merge_rotated_headers(graph, by_header, dominators)
     headers = sorted(by_header,
                      key=lambda header: graph.blocks[header].start_offset)
+    for header in headers:
+        if header in shapes:
+            continue
+        core = _natural_core(
+            graph, header,
+            [edge.source_block for edge in by_header[header]
+             if edge.source_block is not None])
+        ctx = _DagContext(graph, dominators, set(by_header), core)
+        shape = _condition_shape(ctx, header)
+        if shape is not None:
+            # A rotated outer loop whose body entry is an inner loop's
+            # condition block keeps its duplicated closing flow: those
+            # back-edges target the body entry, which is also the inner
+            # header, so they are assigned to both loops.
+            entry_core = _natural_core(
+                graph, shape.body_entry,
+                [edge.source_block
+                 for edge in by_target.get(shape.body_entry, [])
+                 if edge.source_block is not None])
+            duplicated = _duplicated_dag(
+                _DagContext(graph, dominators, set(by_header),
+                            core | entry_core),
+                shape.body_entry, shape.fallthrough_block,
+                by_target.get(shape.body_entry, []), False)
+            if duplicated is not None:
+                dup_blocks, dup_stubs, used = duplicated
+                shape = _LoopShape(shape.condition_blocks, shape.body_entry,
+                                   shape.fallthrough_block,
+                                   tuple(sorted(dup_blocks)),
+                                   tuple(sorted(dup_stubs)))
+                by_header[header].extend(
+                    edge for edge in used if edge not in by_header[header])
+            shapes[header] = shape
+            continue
+        shape = _duplicated_shape(ctx, header, by_header[header])
+        if shape is not None:
+            shapes[header] = shape
     bodies = {header: _natural_body(
         graph, header,
         [edge.source_block for edge in by_header[header]
-         if edge.source_block is not None], dominators, postdominators)
+         if edge.source_block is not None], dominators, shapes.get(header))
         for header in headers}
     identity_of = {header: identity for identity, header in enumerate(headers)}
 
@@ -428,8 +839,10 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
     loops = []
     for header in headers:
         body = bodies[header]
-        exits = _classify_exits(graph, header, body, by_header[header], dominators)
-        has_orelse = _has_orelse(graph, exits)
+        exits = _classify_exits(
+            _LoopContext(graph, header, body, shapes.get(header), dominators),
+            by_header[header])
+        has_orelse = _has_orelse(graph, header, exits, dominators)
         children = tuple(identity_of[other] for other in headers
                          if parents[other] == identity_of[header])
         loops.append(LoopRegion(identity_of[header], header, tuple(sorted(body)),
@@ -459,6 +872,17 @@ def semantic_signature(tree: RegionTree) -> Tuple[LoopSignature, ...]:
     return tuple(loop_signature(root) for root in tree.roots)
 
 
+def _validate_links(tree: RegionTree, loop: LoopRegion) -> List[str]:
+    """Parent/child link agreement for one loop, both directions."""
+    problems: List[str] = []
+    if len(set(loop.children)) != len(loop.children):
+        problems.append(f"loop {loop.identity}: duplicate children")
+    if loop.parent is not None and 0 <= loop.parent < len(tree.loops) \
+            and loop.identity not in tree.loops[loop.parent].children:
+        problems.append(f"loop {loop.identity}: parent does not list it as a child")
+    return problems
+
+
 def _validate_loop(graph: ControlFlowGraph, tree: RegionTree,
                    loop: LoopRegion) -> List[str]:
     problems: List[str] = []
@@ -467,17 +891,53 @@ def _validate_loop(graph: ControlFlowGraph, tree: RegionTree,
         problems.append(f"loop {loop.identity}: header outside graph")
     if loop.header_block not in body:
         problems.append(f"loop {loop.identity}: header outside body")
+    if len(body) != len(loop.body_blocks):
+        problems.append(f"loop {loop.identity}: duplicate body blocks")
+    if any(not 0 <= block < len(graph.blocks) for block in body):
+        problems.append(f"loop {loop.identity}: body block outside graph")
     for edge in loop.back_edges:
-        if edge.target_block != loop.header_block:
+        if edge.target_block != loop.header_block \
+                and edge.target_block not in body:
             problems.append(f"loop {loop.identity}: back-edge misses header")
+            # a rotated while's closing edge targets the body entry, which
+            # is in the body; any other non-header target is unsound
         if edge.source_block not in body:
             problems.append(f"loop {loop.identity}: back-edge source outside body")
+    problems.extend(_validate_exits(graph, loop, body))
+    problems.extend(_validate_links(tree, loop))
+    problems.extend(_validate_children(tree, loop, body))
+    return problems
+
+def _validate_exits(graph: ControlFlowGraph, loop: LoopRegion,
+                    body: Set[int]) -> List[str]:
+    """Exit sources in the body; targets sound for the exit kind."""
+    problems: List[str] = []
     for exit_ in loop.exits:
         if exit_.source_block not in body:
             problems.append(f"loop {loop.identity}: exit source outside body")
-        if exit_.kind is ExitKind.BREAK and exit_.target_block in body:
-            problems.append(f"loop {loop.identity}: break target inside body")
+        target = exit_.target_block
+        if exit_.kind in (ExitKind.RETURN, ExitKind.RAISE, ExitKind.RERAISE):
+            if target is not None:
+                problems.append(
+                    f"loop {loop.identity}: {exit_.kind.value} target not None")
+        elif exit_.kind is ExitKind.CONTINUE:
+            if target != loop.header_block:
+                problems.append(f"loop {loop.identity}: continue misses header")
+        elif target is None or not 0 <= target < len(graph.blocks):
+            problems.append(
+                f"loop {loop.identity}: {exit_.kind.value} target outside graph")
+        elif target in body:
+            problems.append(
+                f"loop {loop.identity}: {exit_.kind.value} target inside body")
+    return problems
+
+
+def _validate_children(tree: RegionTree, loop: LoopRegion,
+                       body: Set[int]) -> List[str]:
+    problems: List[str] = []
     for child in loop.children:
+        if child == loop.identity:
+            problems.append(f"loop {loop.identity}: child is itself")
         if not 0 <= child < len(tree.loops):
             problems.append(f"loop {loop.identity}: child {child} out of range")
             continue
@@ -496,8 +956,9 @@ def validate_loop_regions(graph: ControlFlowGraph,
     Checks the #459 invariants this layer owns: headers inside their bodies,
     back-edges targeting their header from inside the body, children contained
     in parents, sibling bodies disjoint or properly nested, exits leaving from
-    inside the body, parent links acyclic and roots covering every loop.
-    Violations are reported, never silently repaired.
+    inside the body, parent/child links agreeing in both directions, parent
+    links acyclic, and traversal from the roots reaching every loop exactly
+    once. Violations are reported, never silently repaired.
     """
     problems: List[str] = []
     for index, loop in enumerate(tree.loops):
@@ -513,8 +974,20 @@ def validate_loop_regions(graph: ControlFlowGraph,
             seen.add(parent)
             parent = tree.loops[parent].parent
     if set(tree.roots) != {loop.identity for loop in tree.loops
-                           if loop.parent is None}:
+                           if loop.parent is None} \
+            or len(set(tree.roots)) != len(tree.roots):
         problems.append("roots do not cover the parentless loops")
+    visited: List[int] = []
+    work = list(tree.roots)
+    while work:
+        identity = work.pop()
+        if not 0 <= identity < len(tree.loops) or identity in visited:
+            problems.append("root traversal reaches a loop twice or out of range")
+            continue
+        visited.append(identity)
+        work.extend(tree.loops[identity].children)
+    if set(visited) != {loop.identity for loop in tree.loops}:
+        problems.append("root traversal does not cover every loop")
     for first in tree.loops:
         for second in tree.loops:
             if first.identity >= second.identity:

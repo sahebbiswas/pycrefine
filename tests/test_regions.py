@@ -9,20 +9,30 @@ the compiler optimises layout-dependently (a rotated ``while`` whose break
 lowers straight to the following return) assert recovery and invariants only,
 as documented in ``analysis/regions.py``.
 """
+import dataclasses
 import dis
+import sys
 import unittest
 
-from pycrefine.analysis import (ExitKind, build_cfg, parse_exception_table,
-                                recover_loop_regions, semantic_signature,
-                                validate_loop_regions)
+from pycrefine.analysis import (ExitKind, LoopExit, RegionTree, build_cfg,
+                                parse_exception_table, recover_loop_regions,
+                                semantic_signature, validate_loop_regions)
 from pycrefine.instructions import BytecodeInstruction
+
+
+def _line(ins):
+    # BytecodeInstruction.starts_line is a line number; dis reports a bool
+    # there on 3.13+, where the line itself is in positions.
+    if isinstance(ins.starts_line, bool):
+        return ins.positions.lineno if ins.positions else None
+    return ins.starts_line
 
 
 def _tree(source):
     code = compile(source, "<t>", "exec")
     fn = next(c for c in code.co_consts if hasattr(c, "co_code"))
-    instrs = [BytecodeInstruction(i.opcode, i.opname, i.arg, i.argval, i.offset,
-                                  i.starts_line, i.is_jump_target)
+    instrs = [BytecodeInstruction(i.opcode, i.opname, i.arg, i.argval,
+                                  i.offset, _line(i), i.is_jump_target)
               for i in dis.get_instructions(fn)]
     table = getattr(fn, "co_exceptiontable", b"")
     graph = build_cfg(instrs, parse_exception_table(table) if table else ())
@@ -89,6 +99,729 @@ _SIGNATURES = {
         "        except ValueError:\n            break\n    else:\n"
         "        h()\n    k()\n    x = 1\n    return x\n",
         (("loop", True, ("fallthrough", "break"), ()),)),
+
+    "handler_return": (
+        "def f():\n    while True:\n        try:\n            g()\n"
+        "        except ValueError:\n            return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "handler_raise": (
+        "def f():\n    while True:\n        try:\n            g()\n"
+        "        except ValueError:\n            raise ValueError(1)\n",
+        (("loop", False, ("raise",), ()),)),
+    "handler_break_then_for": (
+        "def f(xs):\n    while True:\n        try:\n            g()\n"
+        "        except ValueError:\n            break\n"
+        "    for x in xs:\n        h(x)\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "header_return": (
+        "def f():\n    while True:\n        if g():\n            return 1\n"
+        "        h()\n",
+        (("loop", False, ("return",), ()),)),
+    "header_raise": (
+        "def f():\n    while True:\n        if g():\n            raise ValueError(1)\n"
+        "        h()\n",
+        (("loop", False, ("raise",), ()),)),
+    "multiblock_return": (
+        "def f(xs, y):\n    for x in xs:\n        if x:\n"
+        "            return 1 if y else 2\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "break_with_no_else": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            if x:\n                break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "break_finally_no_else": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                break\n"
+        "        finally:\n            cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "break_with_else": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            if x:\n                break\n"
+        "    else:\n        h()\n    k()\n    x = 1\n    return x\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "short_else_for": (
+        "def f(xs):\n    for x in xs:\n        if x:\n            break\n"
+        "    else:\n        y = 1\n    k()\n    x = 1\n    return x\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "short_else_while": (
+        "def f(c):\n    while c():\n        if c():\n            break\n"
+        "    else:\n        y = 1\n    k()\n    x = 1\n    return x\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "continue_finally": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                continue\n            g(x)\n"
+        "        finally:\n            a()\n            b()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_with": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            if x:\n                continue\n            g(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "break_finally_while_true": (
+        "def f():\n    while True:\n        try:\n"
+        "            if g():\n                break\n            h()\n"
+        "        finally:\n            cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+
+    # Fix round 2 (PR #538 review): terminal arms through cleanup, handler
+    # break merges, two-layer cleanup continues, loop-else terminal bodies
+    # and inner-loop orelse. One signature per shape on every layout.
+    "return_with": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with cm():\n                return 1\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "return_nested_with": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with a():\n                with b():\n"
+        "                    return 1\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "return_with_finally": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                with cm():\n"
+        "                    return 1\n            finally:\n"
+        "                cleanup()\n        g(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "return_finally_with": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with cm():\n                try:\n"
+        "                    return 1\n                finally:\n"
+        "                    cleanup()\n        g(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "try_else_return_in_loop": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            g(x)\n        except ValueError:\n"
+        "            h()\n        else:\n            return 1\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "try_except_return_arm": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                return 1\n"
+        "            except ValueError:\n                return 2\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "return_ternary_with": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with cm():\n                return 1 if x else 2\n"
+        "        g(x)\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "return_conditional_finally": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                return 1\n"
+        "            finally:\n                if x:\n"
+        "                    a()\n                else:\n"
+        "                    b()\n        g(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "break_conditional_finally_while_true": (
+        "def f(c):\n    while True:\n        try:\n"
+        "            if c:\n                break\n            g()\n"
+        "        finally:\n            if c:\n                a()\n"
+        "            else:\n                b()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "handler_break_with_for": (
+        "def f(xs):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            break\n    with cm():\n        for x in xs:\n"
+        "            h(x)\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "handler_break_try_for": (
+        "def f(xs):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            break\n    try:\n        for x in xs:\n"
+        "            h(x)\n    except ValueError:\n        h2()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "handler_break_for_else": (
+        "def f(xs):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            break\n    for x in xs:\n        if x:\n"
+        "            break\n    else:\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", True, ("fallthrough", "break"), ()))),
+    "sequential_handler_break_loops": (
+        "def f(xs):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            break\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            break\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", False, ("break",), ()))),
+    "conditional_handler_break_for": (
+        "def f(xs, c):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            if c:\n                break\n"
+        "            return 1\n    for x in xs:\n        h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "return"), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "handler_break_through_with_wrapped_for": (
+        "def f(xs):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            with cm():\n                break\n"
+        "    with cm2():\n        for x in xs:\n            h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "handler_break_through_finally_wrapped_for": (
+        "def f(xs):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            try:\n                break\n"
+        "            finally:\n                cleanup()\n"
+        "    with cm():\n        for x in xs:\n            h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "handler_child_loop_then_sibling": (
+        "def f(xs, ys):\n    while True:\n        try:\n"
+        "            g()\n        except ValueError:\n"
+        "            for y in ys:\n                h(y)\n"
+        "            break\n    for x in xs:\n        h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",),
+          (("loop", False, ("fallthrough",), ()),)),
+         ("loop", False, ("fallthrough",), ()))),
+    "continue_with_finally": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            try:\n                if x:\n"
+        "                    continue\n                g(x)\n"
+        "            finally:\n                cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_finally_with": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            with cm():\n                if x:\n"
+        "                    continue\n                g(x)\n"
+        "        finally:\n            cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_two_finally": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            try:\n                if x:\n"
+        "                    continue\n                g(x)\n"
+        "            finally:\n                a()\n"
+        "        finally:\n            b()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_two_with": (
+        "def f(xs):\n    for x in xs:\n        with a():\n"
+        "            with b():\n                if x:\n"
+        "                    continue\n                g(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_conditional_finally": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                continue\n"
+        "            g(x)\n        finally:\n"
+        "            if g():\n                a()\n"
+        "            else:\n                b()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_try_in_finally": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                continue\n"
+        "            g(x)\n        finally:\n"
+        "            try:\n                a()\n"
+        "            except ValueError:\n                b()\n"
+        "            c2()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "while_finally_continue": (
+        "def f(c):\n    while c():\n        try:\n"
+        "            if c():\n                continue\n"
+        "            g()\n        finally:\n            cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            break\n    else:\n        return 1\n"
+        "    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "else_return_long_tail": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            break\n    else:\n        return 1\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "else_raise": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            break\n    else:\n"
+        "        raise ValueError(1)\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "return_arm_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            return 2\n    else:\n        return 1\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "inner_break_outer_else": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            if y:\n                break\n"
+        "    else:\n        h()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("fallthrough", "break"), ()),)),)),
+    "inner_break_in_except": (
+        "def f(xs, ys):\n    for x in xs:\n        try:\n"
+        "            g(x)\n        except ValueError:\n"
+        "            for y in ys:\n                if y:\n"
+        "                    break\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("fallthrough", "break"), ()),)),)),
+    "return_three_with_last": (
+        # Terminal return through three with layers as the last body
+        # statement: the body-end cleanup copies jumping back to the
+        # header are closing flow, not a continue (PR #538 round 3).
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with a():\n                with b():\n"
+        "                    with c():\n                        return 1\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "continue_three_with_arm_then_g": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with a():\n                with b():\n"
+        "                    with c():\n                        continue\n"
+        "        g(x)\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "else_return_one_line_break": (
+        # The break pop does not start its line; the else-terminal line
+        # signal must still read break + orelse (PR #538 round 3).
+        "def f(xs):\n    for x in xs:\n        if x: break\n"
+        "    else: return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "else_return_semicolon_tail": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            break\n    else:\n        return 1\n"
+        "    k(); return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "rotated_while_continue": (
+        # Rotated layouts duplicate the condition at the body end; that
+        # is one loop, not a phantom child (PR #538 round 3).
+        "def f(c):\n    while c():\n        if c():\n"
+        "            continue\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "rotated_while_and_finally_continue": (
+        "def f(c, d):\n    while c() and d():\n        try:\n"
+        "            if c():\n                continue\n            g()\n"
+        "        finally:\n            cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "rotated_while_or_finally_continue": (
+        "def f(c, d):\n    while c() or d():\n        try:\n"
+        "            if c():\n                continue\n            g()\n"
+        "        finally:\n            cleanup()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "while_or_plain": (
+        "def f(c, d):\n    while c() or d():\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "nested_rotated_outer_continue": (
+        "def f(c, d):\n    while c():\n        if c():\n"
+        "            continue\n        while d():\n            if d():\n"
+        "                break\n            g()\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("fallthrough", "break"), ()),)),)),
+    # Fix round 4 (PR #538 re-review): guard-witness and pop-stub
+    # blockers. A terminal arm whose else arm holds work invents no
+    # continue, an else-arm continue is found on every layout (the
+    # SETUP layout threads it into the guard, leaving a dead stub),
+    # a while-True terminal last statement is only a return, and work
+    # before a break does not defeat the pop-stub line signal.
+    "terminal_else_work_for": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with a():\n                with b():\n"
+        "                    with c():\n                        return 1\n"
+        "        else:\n            g(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "terminal_else_work_while": (
+        "def f(c):\n    while c():\n        if c():\n"
+        "            with a():\n                with b():\n"
+        "                    with c():\n                        return 1\n"
+        "        else:\n            g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "continue_else_for": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g(x)\n        else:\n            continue\n"
+        "        h(x)\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_else_while": (
+        "def f(c):\n    while c():\n        if c():\n"
+        "            g()\n        else:\n            continue\n"
+        "        h()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "continue_else_nested_arm_then_work": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            if x:\n                g(x)\n            else:\n"
+        "                h(x)\n        else:\n            continue\n"
+        "        k(x)\n    m()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "while_true_terminal_last": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            with a():\n                with b():\n"
+        "                    with c():\n                        return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "break_work_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g()\n            break\n    else:\n"
+        "        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "break_assign_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            y = 1\n            break\n    else:\n"
+        "        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "break_assign_semicolon_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            y = 1; break\n    else:\n"
+        "        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "break_semicolon_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g(); break\n    else:\n"
+        "        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "break_work_else_return_long_tail": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g()\n            break\n    else:\n"
+        "        return 1\n    k(); return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "break_work_else_return_tail_work": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g()\n            break\n    else:\n"
+        "        return 1\n    k()\n    x = 1\n    return x\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "return_arm_blank_lines_else": (
+        # The expression pop beside the iterator pop, lines before the
+        # return, is not a break: no break, so the else is not named.
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g()\n\n\n            return 1\n    else:\n"
+        "        return 2\n    return 3\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "continue_last_for": (
+        # A continue as the last body statement is indistinguishable
+        # from body-end flow and reads as closing (documented limit).
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            continue\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    # Fix round 5 (PR #538 re-review): work before a continue, branching
+    # work before a break, and the while-True guard header. The explicit
+    # jump's line separates work-then-continue from a branch-end arm;
+    # branching work's pop stub is inside the would-be terminal region,
+    # not at its entry; a guard header folds with its pass-through
+    # header instead of recovering as a phantom child, and its break /
+    # return arms through cleanup are exits, not fallthrough.
+    "work_before_continue_for": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g()\n            continue\n        h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "work_before_continue_while": (
+        "def f(c):\n    while c():\n        if c():\n"
+        "            g()\n            continue\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "assign_before_continue_for": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            y = 1\n            continue\n        h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "assert_before_continue_for": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            assert x\n            continue\n        h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue", "raise"), ()),)),
+    "work_before_continue_else_arm": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            g(x)\n        else:\n            h(x)\n"
+        "            continue\n        k(x)\n"
+        "    m()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "work_before_continue_while_true": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            g()\n            continue\n        h()\n"
+        "        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "branching_work_before_break_ternary_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            y = 1 if x else 2\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "branching_work_before_break_and_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            y = x and g()\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "branching_work_before_break_if_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            if g():\n                h()\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "assert_before_break_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            assert x\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "branching_work_before_return_ternary_else_return": (
+        # The return sibling: the same branching work, then return,
+        # invents no break and names no else.
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            y = 1 if x else 2\n            return 2\n"
+        "    else:\n        return 1\n    return 3\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "assert_before_return_else_return": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            assert x\n            return 2\n"
+        "    else:\n        return 1\n    return 3\n",
+        (("loop", False, ("fallthrough", "return", "raise"), ()),)),
+    "while_true_continue_guard_break_guard": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            continue\n        g()\n        if c:\n"
+        "            break\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "while_true_continue_else_work": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            g()\n        else:\n            continue\n"
+        "        h()\n    k()\n",
+        (("loop", False, ("continue",), ()),)),
+    "while_true_try_break_finally_guard": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            try:\n                break\n"
+        "            finally:\n                cleanup()\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_try_return_finally_guard_nothing_after": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            try:\n                return 1\n"
+        "            finally:\n                cleanup()\n",
+        (("loop", False, ("return",), ()),)),
+    "while_true_try_continue_finally_guard_break_guard": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            try:\n                continue\n"
+        "            finally:\n                cleanup()\n        g()\n"
+        "        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    # Fix round 6 (PR #538 re-review): a guard is not a condition DAG.
+    # An inner loop first with a break guard and no work after it, and
+    # an else-arm break guard, read as fallthrough on every layout;
+    # compound/nested/with continue guards recovered as a phantom
+    # child or fallthrough. Genuine duplicated conditions (plain and
+    # with a continue) and a genuine inner loop before an outer
+    # continue keep their identity.
+    "inner_loop_first_break_guard_no_work_after": (
+        "def f(c, xs):\n    while True:\n        for x in xs:\n"
+        "            g(x)\n        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "while_true_else_break_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_no_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_return_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            return 1\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("return",), ()),)),
+    "compound_continue_guard_first": (
+        "def f(c):\n    while True:\n        if c and c:\n"
+        "            continue\n        g()\n        if c:\n"
+        "            break\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "nested_continue_guard_first": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            if c:\n                continue\n        g()\n"
+        "        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "compound_continue_guard_work_first": (
+        "def f(c):\n    while True:\n        pre()\n"
+        "        if c and c:\n            continue\n        g()\n"
+        "        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "with_continue_guard_first": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            with cm():\n                continue\n        g()\n"
+        "        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "inner_loop_first_continue_guard": (
+        "def f(c, xs):\n    while True:\n        for x in xs:\n"
+        "            g(x)\n        if c:\n            continue\n"
+        "        h()\n        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "while_and_plain": (
+        "def f(c, d):\n    while c() and d():\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "while_and_continue": (
+        "def f(c, d):\n    while c() and d():\n        if c():\n"
+        "            continue\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "while_or_continue": (
+        "def f(c, d):\n    while c() or d():\n        if c():\n"
+        "            continue\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "while_else_break_guard": (
+        "def f(c):\n    while c():\n        if c():\n"
+        "            g()\n        else:\n            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    # Fix round 7 (PR #538 re-review): compound guard siblings. A
+    # compound else-arm break guard in a while-True loop invented a
+    # fallthrough on the SETUP layout, its first block reading as a
+    # condition and its second as the guard; an inner loop first with
+    # a compound/nested break or return guard and no work after it
+    # invented a continue on the inverted layout, the body-end stub
+    # beside the guard chain witnessing on its own exit arm. A
+    # genuine condition with an else-break guard, and a genuine
+    # continue guard with only a break guard after it, keep theirs.
+    "while_true_compound_else_break_work_after": (
+        "def f(c):\n    while True:\n        if c and c:\n"
+        "            g()\n        else:\n            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_compound_else_break_no_work_after": (
+        "def f(c):\n    while True:\n        if c and c:\n"
+        "            g()\n        else:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_and_else_break_guard": (
+        "def f(c, d):\n    while c() and d():\n        if c():\n"
+        "            g()\n        else:\n            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "inner_loop_first_compound_break_guard_no_work_after": (
+        "def f(c, xs):\n    while True:\n        for x in xs:\n"
+        "            g(x)\n        if c and c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "inner_loop_first_nested_break_guard_no_work_after": (
+        "def f(c, xs):\n    while True:\n        for x in xs:\n"
+        "            g(x)\n        if c:\n            if c:\n"
+        "                break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "inner_loop_first_compound_return_guard_no_work_after": (
+        "def f(c, xs):\n    while True:\n        for x in xs:\n"
+        "            g(x)\n        if c and c:\n            return 1\n",
+        (("loop", False, ("return",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "inner_loop_first_nested_return_guard_no_work_after": (
+        "def f(c, xs):\n    while True:\n        for x in xs:\n"
+        "            g(x)\n        if c:\n            if c:\n"
+        "                return 1\n",
+        (("loop", False, ("return",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "continue_guard_then_break_guard_only": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            continue\n        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    "compound_continue_guard_then_break_guard": (
+        "def f(c):\n    while True:\n        if c and c:\n"
+        "            continue\n        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break", "continue"), ()),)),
+    # Fix round 8 (PR #538 re-review): an else-break guard followed
+    # by a break guard. The later guard reaching the same tail
+    # defeated the dead-stub signal on the SETUP layout, inventing
+    # a fallthrough, and with no work after it its arm is only the
+    # break's NOP marker falling into the tail on the cold-handler
+    # layouts, read as a return arm holding the tail. Plain and
+    # compound/nested/else-arm second guards, and two plain break
+    # guards, are the same chain; a genuine condition with the
+    # same guards inside keeps its fallthrough.
+    "while_true_else_break_then_break_guard_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c:\n"
+        "            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_then_break_guard_no_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c:\n"
+        "            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_compound_else_break_then_break_guard_no_work": (
+        "def f(c):\n    while True:\n        if c and c:\n"
+        "            g()\n        else:\n            break\n"
+        "        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_then_compound_break_guard_work": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c and c:\n"
+        "            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_then_compound_break_guard_no_work": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c and c:\n"
+        "            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_then_nested_break_guard_no_work": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c:\n"
+        "            if c:\n                break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_then_else_break_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c:\n"
+        "            h()\n        else:\n            break\n        i()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_else_break_then_else_break_no_work_after": (
+        "def f(c):\n    while True:\n        if c:\n            g()\n"
+        "        else:\n            break\n        if c:\n"
+        "            h()\n        else:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_true_two_break_guards_no_work_after": (
+        "def f(c):\n    while True:\n        if c:\n"
+        "            break\n        if c:\n            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",), ()),)),
+    "while_else_break_then_break_guard_work_after": (
+        "def f(c):\n    while c():\n        if c():\n            g()\n"
+        "        else:\n            break\n        if c():\n"
+        "            break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "while_else_break_then_break_guard_no_work_after": (
+        "def f(c):\n    while c():\n        if c():\n            g()\n"
+        "        else:\n            break\n        if c():\n"
+        "            break\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
     "no_loop": (
         "def f(a):\n    if a:\n        return 1\n    return 2\n",
         ()),
@@ -150,6 +883,72 @@ class TestLoopRegionIdentity(unittest.TestCase):
         self.assertEqual(validate_loop_regions(graph, tree), ())
         self.assertNotIn(ExitKind.RERAISE, tree.loops[0].exit_kinds())
         self.assertNotIn(ExitKind.CONTINUE, tree.loops[0].exit_kinds())
+
+    def test_validate_checks_parent_child_and_root_traversal(self):
+        graph, tree = _tree(_SIGNATURES["nested_no_statement_between_heads"][0])
+        outer, inner = tree.loops
+        # Parent link without the matching child link: traversal from the
+        # roots then never reaches the inner loop.
+        unlisted = RegionTree(
+            (dataclasses.replace(outer, children=()), inner), tree.roots)
+        problems = validate_loop_regions(graph, unlisted)
+        self.assertTrue(any("parent does not list" in problem
+                            for problem in problems), problems)
+        self.assertTrue(any("root traversal does not cover" in problem
+                            for problem in problems), problems)
+        # Child link without the matching parent link.
+        orphaned = RegionTree(
+            (outer, dataclasses.replace(inner, parent=None)), tree.roots)
+        problems = validate_loop_regions(graph, orphaned)
+        self.assertTrue(any("parent link disagrees" in problem
+                            for problem in problems), problems)
+        # A duplicated root reaches its loop twice.
+        duplicated = RegionTree(tree.loops, tree.roots + tree.roots)
+        problems = validate_loop_regions(graph, duplicated)
+        self.assertTrue(any("roots do not cover" in problem
+                            for problem in problems), problems)
+        self.assertTrue(any("twice" in problem for problem in problems),
+                        problems)
+
+
+    def test_validate_checks_exit_targets(self):
+        graph, tree = _tree(_SIGNATURES["for_break_continue_else"][0])
+        loop = tree.loops[0]
+        edge = loop.exits[0].edge
+        bad = [
+            (ExitKind.BREAK, None, "break target outside graph"),
+            (ExitKind.BREAK, 999, "break target outside graph"),
+            (ExitKind.CONTINUE, 999, "continue misses header"),
+            (ExitKind.CONTINUE, loop.body_blocks[-1], "continue misses header"),
+            (ExitKind.FALLTHROUGH, loop.header_block,
+             "fallthrough target inside body"),
+            (ExitKind.FALLTHROUGH, None, "fallthrough target outside graph"),
+            (ExitKind.RETURN, loop.header_block, "return target not None"),
+        ]
+        for kind, target, problem in bad:
+            with self.subTest(kind=kind, target=target):
+                broken = RegionTree(
+                    (dataclasses.replace(
+                        loop, exits=(LoopExit(kind, loop.header_block,
+                                              target, edge),)),),
+                    tree.roots)
+                problems = validate_loop_regions(graph, broken)
+                self.assertTrue(any(problem in item for item in problems),
+                                problems)
+
+    def test_else_pass_orelse_limit_is_documented_by_layout(self):
+        # else: pass with a break: on 3.9 the clause optimises away
+        # entirely and is indistinguishable from no else; other layouts
+        # retain a jump/NOP marker and has_orelse reads True. Documented
+        # in analysis/regions.py; this locks the known limit per layout.
+        graph, tree = _tree(
+            "def f(xs):\n    for x in xs:\n        if x:\n"
+            "            break\n    else:\n        pass\n"
+            "    k()\n    x = 1\n    return x\n")
+        self.assertEqual(validate_loop_regions(graph, tree), ())
+        self.assertEqual(tree.loops[0].has_orelse,
+                         sys.version_info[:2] != (3, 9))
+
 
 
 if __name__ == "__main__":
