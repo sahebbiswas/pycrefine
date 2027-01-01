@@ -15,6 +15,7 @@ pass                           input                        result
 ``normalise_common_constants`` instructions                 instructions (3.15 literal common constants as LOAD_CONST)
 ``normalise_virtual_iterators`` instructions                instructions (3.15 two-item iteration stack as one item)
 ``normalise_delegated_virtual_iterators`` instructions      instructions (3.15 delegated SEND stack as one item)
+``normalise_delete_via_store`` instructions, version  instructions (3.16 PUSH_NULL; STORE_* deletions as DELETE_*)
 ``parse_exception_table``      ``co_exceptiontable``        list of :class:`ExceptionTableEntry` (3.11+)
 ``classify_handlers``          instructions, entries        :class:`HandlerClassification`
 ``extract_evidence``           instructions, entries        :class:`CodeEvidence` (shadow; #84/#120)
@@ -28,6 +29,7 @@ roadmap (#117) and move here as that dependency is removed.
 """
 from .cfg import BasicBlock, BlockEdge, ControlFlowGraph, build_cfg, cfg_from_evidence
 from .common_constants import COMMON_CONSTANT_NAMES, COMMON_CONSTANT_VALUES, normalise_common_constants
+from .delete_via_store import normalise_delete_via_store
 from .evidence import (CodeEvidence, EdgeKind, EvidenceEdge, ExitKind, IntervalSource,
                        ProtectedInterval, extract_evidence)
 from .exception_table import ExceptionTableEntry, parse_exception_table
@@ -40,5 +42,5 @@ __all__ = ["BasicBlock", "BlockEdge", "COMMON_CONSTANT_NAMES", "COMMON_CONSTANT_
            "EvidenceEdge", "ExceptionTableEntry", "ExitKind", "HandlerClassification",
            "IntervalSource", "ProtectedInterval", "build_cfg", "cfg_from_evidence",
            "classify_handlers", "extract_evidence",
-           "normalise_common_constants",
+           "normalise_common_constants", "normalise_delete_via_store",
            "normalise_delegated_virtual_iterators", "normalise_virtual_iterators", "parse_exception_table", "split_superinstructions"]

@@ -1008,36 +1008,28 @@ class DecompilerGeneric(DecompilerBase):
         instrs = self.instructions
         if k + 1 < len(instrs) and instrs[k + 1].opname == "SEND":
             # 3.16 alpha: no PUSH_NULL + sent None before SEND
-            second = instrs[k + 1]
-            end = index_at.get(self._get_jump_target(second))
-            if end is None or end <= k + 1:
-                return None
-            last = end - 2 if instrs[end - 1].opname == "CLEANUP_THROW" else end - 1
-            if last <= k + 1 or instrs[last].opname != "JUMP_BACKWARD_NO_INTERRUPT":
-                return None
-            gone = set(range(k + 1, end))
-            released = {second.offset}
-            if instrs[end].opname == "END_SEND":
-                gone.add(end)
-                end += 1
-            if end < len(instrs):
-                released.add(instrs[end].offset)
-            return gone, released
+            return self._send_loop(k + 1, index_at)
         if k + 2 >= len(instrs) or instrs[k + 1].opname != "LOAD_CONST" or instrs[k + 1].argval is not None:
             return None
-        second = instrs[k + 2]
-        if second.opname == "YIELD_FROM":          # 3.9, 3.10
+        if instrs[k + 2].opname == "YIELD_FROM":          # 3.9, 3.10
             return {k + 1, k + 2}, set()
-        if second.opname != "SEND":                # 3.11+
+        if instrs[k + 2].opname != "SEND":                # 3.11+
             return None
+        return self._send_loop(k + 2, index_at, gone_from=k + 1)
+
+    def _send_loop(self, send_at: int, index_at: Dict[int, int],
+                   gone_from: Optional[int] = None) -> Optional[Tuple[Set[int], Set[int]]]:
+        """The SEND loop of a `yield from` whose SEND is at *send_at* (see `_yield_from_loop`)."""
+        instrs = self.instructions
+        second = instrs[send_at]
         end = index_at.get(self._get_jump_target(second))
-        if end is None or end <= k + 2:
+        if end is None or end <= send_at:
             return None
         # (inside an exception handler the CLEANUP_THROW that catches a throw stays in line, before END_SEND)
         last = end - 2 if instrs[end - 1].opname == "CLEANUP_THROW" else end - 1
-        if last <= k + 2 or instrs[last].opname != "JUMP_BACKWARD_NO_INTERRUPT":
+        if last <= send_at or instrs[last].opname != "JUMP_BACKWARD_NO_INTERRUPT":
             return None
-        gone = set(range(k + 1, end))
+        gone = set(range(send_at if gone_from is None else gone_from, end))
         released = {second.offset}
         if instrs[end].opname == "END_SEND":       # 3.12+: it leaves the value that was sent on
             gone.add(end)

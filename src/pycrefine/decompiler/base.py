@@ -6,6 +6,7 @@ import types
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from .state import PrescanState
 from ..analysis import (normalise_common_constants, normalise_delegated_virtual_iterators,
+                        normalise_delete_via_store,
                         normalise_virtual_iterators, parse_exception_table)
 from ..diagnostics import INTERNAL_ERROR, STACK_UNDERFLOW, DecompilationError, Diagnostic
 from ..expr import UnknownExpression
@@ -179,61 +180,8 @@ class DecompilerBase:
         if self._supports("delete_via_store"):
             # 3.16 alpha: `del x` is PUSH_NULL; STORE_* (DELETE_* removed);
             # spell it the old way. Except-as cleanup then reads e=None; del e.
-            out = []
-            for ins in self.instructions:
-                if ins.opname == "PUSH_NULL":
-                    out.append(ins)
-                    continue
-                if ins.opname == "CALL_INTRINSIC_2" and ins.arg == 6:
-                    from dataclasses import replace as _replace
-                    out.append(_replace(ins, opname="SET_ADD", opcode=-1, arg=1, argval=1, argrepr=""))
-                    continue
-                if ins.opname == "STORE_ATTR":
-                    # del o.p.q: PUSH_NULL; <receiver expr>; STORE_ATTR q.
-                    # The receiver may be call-computed (del factory().attr):
-                    # the call's own NULL/call sequence sits between the
-                    # marker and STORE_ATTR, so scan back over one balanced
-                    # receiver expression instead of stopping at CALL.
-                    def _effect(prev):
-                        name = prev.opname
-                        if name == "CALL":
-                            return (prev.arg or 0) + 2, 1
-                        if name in ("CALL_FUNCTION_EX", "CALL_KW"):
-                            return 2, 1
-                        if name == "LOAD_ATTR":
-                            return 1, 2 if (prev.arg or 0) & 1 else 1
-                        if name.startswith(("LOAD_", "COPY")) or name in (
-                                "PUSH_NULL", "KW_NAMES"):
-                            return 0, 2 if "_LOAD_" in name else 1
-                        if name.startswith("BUILD_"):
-                            return prev.arg or 0, 1
-                        if name.startswith(("BINARY_", "COMPARE_OP")) or name in (
-                                "CONTAINS_OP", "IS_OP"):
-                            return 2, 1
-                        if name.startswith("UNARY_") or name == "TO_BOOL":
-                            return 1, 1
-                        return None
-                    need = 1
-                    j = len(out) - 1
-                    while j >= 0 and need > 0:
-                        effect = _effect(out[j])
-                        if effect is None:
-                            break
-                        need += effect[0] - effect[1]
-                        j -= 1
-                    if need == 0 and j >= 0 and out[j].opname == "PUSH_NULL":
-                        from dataclasses import replace as _replace
-                        del out[j]
-                        out.append(_replace(ins, opname="DELETE_ATTR", opcode=-1))
-                        continue
-                if out and out[-1].opname == "PUSH_NULL" and ins.opname in (
-                        "STORE_FAST", "STORE_NAME", "STORE_GLOBAL", "STORE_DEREF"):
-                    out.pop()
-                    from dataclasses import replace as _replace
-                    out.append(_replace(ins, opname="DELETE_" + ins.opname[6:], opcode=-1))
-                    continue
-                out.append(ins)
-            self.instructions = out
+            self.instructions = normalise_delete_via_store(
+                self.instructions, tuple(self.target_version))
         if self._supports("delegated_virtual_iterators"):
             # 3.15 keeps two stack items for a delegated iterator too; spell
             # yield from / await / async for the one-item way (#416).
