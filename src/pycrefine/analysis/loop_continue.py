@@ -500,7 +500,13 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     # reach (only an exit guard after it); a plain stub beside an
     # exiting guard chain may not, however the chain is spelled.
     explicit = work_arm or copy or cleanup_chain \
-        or source in graph.later_line_jump_stub_blocks
+        or source in graph.later_line_jump_stub_blocks \
+        or (stub and source in graph.threaded_tail_blocks)
+    # An else-arm continue threaded straight to the outer header
+    # jumps on the continue line, at least two lines past the inner
+    # loop header guarding it: a threaded-tail stub, where the
+    # inner fallthrough stub jumps on the loop line. Its remaining
+    # work may be only the duplicated condition and exit guard.
     witness = any(_reaches_remaining_work(ctx, other, arm, explicit, source)
                   for _guard, arm, other in alternatives)
     exit_only = not witness and not explicit and any(

@@ -1,0 +1,338 @@
+"""Loop exit classification for region recovery (#460), shadow only.
+
+Exit edges leaving a loop body are classified where ownership lives:
+``break`` (to outside, skipping the ``else``), ``continue`` (a
+back-edge that is not the body's closing fallthrough), ``fallthrough``
+(the header's own exit, into ``else`` or past the loop -- including an
+inner loop exiting straight to its outer header), and the evidence's
+``return``/``raise``/``reraise``. See ``regions.py`` for the recovery
+contract and its known limits.
+"""
+from dataclasses import dataclass
+from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
+
+from .cfg import BlockEdge, ControlFlowGraph, _dominators
+from .evidence import EdgeKind, ExitKind
+from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
+from .loop_shape import _dead_break_stub, _inside_body_span, _reachable_from
+
+
+@dataclass(frozen=True)
+class LoopExit:
+    """One classified exit from a loop body.
+
+    ``target_block`` is ``None`` for exits leaving the code object
+    (return/raise/reraise); for ``continue`` it is the header block,
+    although the edge itself may jump to a shared condition block
+    branching to that header.
+    """
+
+    kind: ExitKind
+    source_block: int
+    target_block: Optional[int]
+    edge: BlockEdge
+
+
+
+def _outer_fallthrough(graph: ControlFlowGraph, header: int, target: int,
+                       dominators: Dict[int, Set[int]]) -> bool:
+    """Whether ``target`` is an inner loop's fallthrough to its outer loop.
+
+    An inner loop that is the outer body's only/last statement exits
+    straight to the outer header, or through a jump stub on the inner
+    condition's line placed before the inner body work on rotated
+    layouts: neither sits after the body, so the body-span test alone
+    reads that exit as a break. A break/continue stub jumps on its
+    own later line (a later-line or threaded-tail stub), where the
+    fallthrough stub jumps on the condition's line; the outer header
+    may be a ``while True`` pass-through or outer body work that
+    does not branch, and the stub's line separates the two.
+    """
+    strict = dominators.get(header, set()) - {header}
+    if target in strict:
+        return True
+    if target in graph.jump_stub_blocks + graph.pop_stub_blocks \
+            and target not in graph.later_line_jump_stub_blocks \
+            and target not in graph.threaded_tail_blocks:
+        successors = graph.blocks[target].successors
+        return len(successors) == 1 and successors[0] in strict
+    return False
+
+
+def _fallthrough_targets(graph: ControlFlowGraph, header: int,
+                         body: Set[int],
+                         dominators: Optional[Dict[int, Set[int]]] = None
+                         ) -> Set[int]:
+    """The header's exit targets, plus a rotated while's preheader exit.
+
+    A target inside the body is not a fallthrough: a ``while True`` head
+    merged with its first guard branches conditionally into the body
+    arm, and seeding the post-loop tail there would prune the arm's
+    terminal blocks out of the body and read them as breaks.
+    """
+    if dominators is None:
+        dominators = _dominators(graph)
+    # A while-True guard header branches to a stub straight back to
+    # itself (the continue arm, or the closing stub beside a terminal
+    # arm) and to the other arm; that other arm is remaining body or
+    # a break/terminal arm, not the loop's fallthrough. A rotated
+    # inner condition header branches to a stub back to itself (the
+    # body entry, the body work merged into the header) and to its
+    # fallthrough stub to the outer header; that second stub is what
+    # separates it from a guard header.
+    guard_header = any(
+        edge.source_block == header and edge.target_block is not None
+        and edge.polarity is not None
+        and (edge.target_block == header
+             or (edge.target_block in graph.jump_stub_blocks
+                 and graph.blocks[edge.target_block].successors == (header,)))
+        for edge in graph.edges) and not any(
+        edge.source_block == header and edge.target_block is not None
+        and edge.polarity is not None
+        and edge.target_block not in body
+        and _outer_fallthrough(graph, header, edge.target_block, dominators)
+        for edge in graph.edges)
+    if not guard_header:
+        # A compound ``or`` guard merged into the header branches
+        # to its arm from the first block and back to the header
+        # from the chain's later blocks, which branch on the
+        # first block's line; a genuine condition chain branches
+        # to the body entry and the fallthrough, never back.
+        chain = {header}
+        changed = True
+        while changed:
+            changed = False
+            for edge in graph.edges:
+                if edge.source_block in chain \
+                        and edge.target_block in graph.same_line_branch_blocks \
+                        and edge.target_block not in chain \
+                        and edge.polarity is not None:
+                    chain.add(edge.target_block)
+                    changed = True
+        guard_header = any(
+            edge.source_block in chain - {header}
+            and edge.target_block == header
+            and edge.polarity is not None
+            for edge in graph.edges)
+    if guard_header or header in graph.head_marker_blocks:
+        return set()
+    # An else-arm break/return guard merged into the header branches
+    # conditionally to its arm before the remaining body; that arm is
+    # a break/return exit, not the fallthrough after the body. An
+    # inner loop's fallthrough to the outer header sits before the
+    # remaining body too, and is named by _outer_fallthrough instead.
+    return {edge.target_block for edge in graph.edges
+            if edge.polarity is not None
+            and edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL)
+            and edge.target_block is not None
+            and edge.target_block != header
+            and edge.target_block not in body
+            and (_outer_fallthrough(graph, header, edge.target_block,
+                                    dominators)
+                 or not _inside_body_span(graph, header, edge.target_block,
+                                          body))
+            and (_outer_fallthrough(graph, header, edge.target_block,
+                                    dominators)
+                 or not _dead_break_stub(
+                     graph, edge.target_block,
+                     {header} | {pred for pred in
+                                 graph.blocks[header].predecessors
+                                 if pred not in body}))
+            and (edge.source_block == header
+                 or (edge.source_block in graph.blocks[header].predecessors
+                     and edge.source_block not in body)
+                 or (edge.source_block in graph.same_line_branch_blocks
+                     and _outer_fallthrough(graph, header,
+                                            edge.target_block,
+                                            dominators)))}
+
+
+
+def _has_orelse(graph: ControlFlowGraph, header: int,
+                exits: Sequence[LoopExit],
+                dominators: Dict[int, Set[int]]) -> bool:
+    """Whether the fallthrough exit lands in an ``else`` clause.
+
+    The break chain -- through any ``finally``/``with`` cleanup copy --
+    reaches the merge, skipping the ``else``; so an ``else`` is a
+    fallthrough target the break chain cannot reach, however short its
+    body. The one fallthrough target that is not an ``else`` on that
+    evidence is the bare ``END_FOR`` cleanup stub falling into the merge,
+    which the CFG names in ``cleanup_blocks``: a short ``else`` body and
+    that stub are the same CFG shape. Without a break, an ``else`` clause
+    is indistinguishable from the code after the loop.
+    """
+    break_targets = {exit_.target_block for exit_ in exits
+                     if exit_.kind is ExitKind.BREAK
+                     and exit_.target_block is not None}
+    if not break_targets:
+        return False
+    barriers = dominators.get(header, set()) - {header}
+    break_reachable = _reachable_from(graph, header, break_targets, barriers)
+    for exit_ in exits:
+        if exit_.kind is not ExitKind.FALLTHROUGH \
+                or exit_.target_block is None \
+                or exit_.target_block in break_reachable \
+                or exit_.target_block in barriers:
+            continue  # the outer header itself, not an else clause
+        target = graph.blocks[exit_.target_block]
+        if exit_.target_block in graph.cleanup_blocks:
+            # The END_FOR stub, possibly through a handler pop stub, to the
+            # merge or back to an outer header: an inner loop with no else
+            # of its own, not an else clause.
+            terminal: Set[int] = set()
+            work = [exit_.target_block]
+            seen: Set[int] = set()
+            while work:
+                identity = work.pop()
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                for edge in graph.edges:
+                    if edge.source_block != identity \
+                            or edge.target_block is None \
+                            or edge.kind in (EdgeKind.EXCEPTION,
+                                             EdgeKind.CLEANUP):
+                        continue  # the wrapper re-raise is not where the
+                        # stub's own flow lands
+                    successor = edge.target_block
+                    if successor in graph.cleanup_blocks \
+                            or successor in graph.pop_stub_blocks:
+                        work.append(successor)
+                    else:
+                        terminal.add(successor)
+            if terminal <= break_reachable | barriers | {header}:
+                continue
+        if len(target.offsets) <= 3 and set(target.successors) \
+                and set(target.successors) <= barriers | {header}:
+            continue  # a bare jump stub back to an outer header (an inner
+            # loop with no else; an else continuing the outer loop is the
+            # same shape and reads as no else)
+        return True
+    return False
+
+
+
+def _fallthrough_source(ctx: _LoopContext, edge: BlockEdge) -> bool:
+    """Whether ``edge`` comes from the condition, not a body guard."""
+    shape = ctx.shape
+    return edge.source_block == ctx.header \
+        or edge.source_block in ctx.graph.same_line_branch_blocks \
+        or (shape is not None and edge.source_block
+            in shape.condition_blocks + shape.duplicated_blocks) \
+        or (shape is None and not edge.is_back)
+
+
+def _classify_edge(ctx: _LoopContext, edge: BlockEdge,
+                   fallthrough_targets: Set[int],
+                   source_in_handler: bool) -> Optional[LoopExit]:
+    body = ctx.body
+    if edge.source_block is None or edge.source_block not in body:
+        return None
+    if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
+        return None  # handler ownership is TryRegion's (#461), not a loop exit
+    if source_in_handler and edge.exit_kind is ExitKind.RERAISE:
+        return None  # the handler's own re-raise is TryRegion's (#461); a
+        # break/continue/return/raise written in the handler is a loop exit
+    if edge.is_exit:
+        return LoopExit(edge.exit_kind, edge.source_block, None, edge) \
+            if edge.exit_kind is not None else None
+    if edge.target_block is None or edge.target_block in body:
+        return None
+    if edge.target_block in fallthrough_targets \
+            and edge.polarity is not None \
+            and _fallthrough_source(ctx, edge):
+        # The header's own exit -- a back edge when it lands on the
+        # outer header -- or a rotated while's duplicated condition
+        # at the body end exiting to the same target. A guard in the
+        # body branching back to that same target is a break
+        # threaded straight to the outer header/tail merge, not a
+        # second fallthrough.
+        kind = ExitKind.FALLTHROUGH
+    else:
+        kind = ExitKind.BREAK
+    return LoopExit(kind, edge.source_block, edge.target_block, edge)
+
+
+def _closing_back_edge(back_edges: Sequence[BlockEdge]) -> Optional[BlockEdge]:
+    """The body's closing fallthrough: the last unconditional back-edge.
+
+    An explicit ``continue`` under a guard jumps back from earlier in the body;
+    the closing jump is the final one. A ``continue`` written as the body's
+    last statement is that final jump and is indistinguishable from closing.
+    """
+    if not back_edges:
+        return None
+    return max(back_edges, key=lambda edge: edge.source_offset)
+
+
+def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
+                    child_blocks: AbstractSet[int] = frozenset()
+                    ) -> Tuple[LoopExit, ...]:
+    """Classify every edge leaving the body, plus non-closing back-edges."""
+    graph, header, body, shape = ctx.graph, ctx.header, ctx.body, ctx.shape
+    dominators = ctx.dominators
+    exits: List[LoopExit] = []
+    handler_entries = set()
+    for interval in graph.intervals:
+        start = graph.block_at(interval.start)
+        entry = graph.block_at(interval.handler_target)
+        if start is not None and entry is not None and start.identity in body:
+            handler_entries.add(entry.identity)
+
+    def in_handler(identity: Optional[int]) -> bool:
+        return identity is not None and any(
+            entry in dominators.get(identity, ()) for entry in handler_entries)
+
+    closing = _closing_back_edge(
+        [edge for edge in back_edges if not in_handler(edge.source_block)])
+    ctx = _LoopContext(graph, header, body, shape, dominators,
+                       _cleanup_copy_blocks(graph, body, shape),
+                       handler_entries)
+    for edge in back_edges:
+        if in_handler(edge.source_block):
+            continue  # handler fallthrough jump back, not a continue statement
+        if edge.source_block in child_blocks \
+                and edge.kind is not EdgeKind.CONDITIONAL:
+            continue  # a child loop's exit flow closing this iteration:
+            # its break/fallthrough stub jumping to this header binds
+            # the child, however guard-like its witness reads here.
+            # A conditional edge straight from the child condition
+            # to this header is the SETUP layout's threaded
+            # else-continue, named by its dead jump stub and the
+            # remaining work the other arm reaches; a plain child
+            # fallthrough carries neither and reads closing.
+        if edge.source_block is not None and _is_continue(ctx, edge, closing):
+            exits.append(LoopExit(ExitKind.CONTINUE, edge.source_block, header, edge))
+
+    # A compound/duplicated condition exits through several stubs to
+    # the same outer header; the shape names one, the header targets
+    # name the rest.
+    fallthrough_targets = _fallthrough_targets(graph, header, body,
+                                               dominators)
+    if shape is not None:
+        fallthrough_targets.add(shape.fallthrough_block)
+        stub = shape.fallthrough_block
+        if stub in graph.jump_stub_blocks \
+                and stub not in graph.later_line_jump_stub_blocks:
+            successors = graph.blocks[stub].successors
+            if len(successors) == 1 and successors[0] in \
+                    dominators.get(header, set()) - {header}:
+                fallthrough_targets.update(
+                    block.identity for block in graph.blocks
+                    if block.identity in graph.jump_stub_blocks
+                    and block.identity not in
+                    graph.later_line_jump_stub_blocks
+                    and block.successors == successors)
+    for edge in graph.edges:
+        if edge.source_block not in body or edge in back_edges:
+            continue  # back-edges are closing/continue flow, already
+            # classified above; an inner continue to a shared
+            # condition block outside the body is not also a break
+        classified = _classify_edge(ctx, edge, fallthrough_targets,
+                                    in_handler(edge.source_block))
+        if classified is not None:
+            exits.append(classified)
+    exits.sort(key=lambda exit_: (exit_.kind.value, exit_.source_block,
+                                  -1 if exit_.target_block is None else exit_.target_block))
+    return tuple(exits)

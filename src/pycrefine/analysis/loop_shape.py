@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
-from .evidence import EdgeKind, ExitKind
+from .evidence import EdgeKind
 
 
 def _reachable_from(graph: ControlFlowGraph, header: int,
@@ -177,8 +177,35 @@ class _DagContext:
     core: Set[int]
 
 
+def _fallthrough_equivalents(ctx: _DagContext, body_entry: int,
+                             fallthrough: int) -> Set[int]:
+    """Stubs to the same outer header as ``fallthrough``, plus itself.
+
+    An inner loop exiting to its outer header gets a separate jump
+    stub per condition copy (initial, duplicated, compound chain),
+    each on the condition's line; they are one merge. A break or
+    continue stub to that header jumps on its own later line and is
+    not part of the merge.
+    """
+    graph = ctx.graph
+    if fallthrough not in graph.jump_stub_blocks \
+            or fallthrough in graph.later_line_jump_stub_blocks \
+            or fallthrough in graph.threaded_tail_blocks:
+        return {fallthrough}
+    successors = graph.blocks[fallthrough].successors
+    if len(successors) != 1 \
+            or successors[0] not in ctx.dominators.get(body_entry, ()) \
+            or successors[0] == body_entry:
+        return {fallthrough}
+    return {block.identity for block in graph.blocks
+            if block.identity in graph.jump_stub_blocks
+            and block.identity not in graph.later_line_jump_stub_blocks
+            and block.identity not in graph.threaded_tail_blocks
+            and block.successors == successors} | {fallthrough}
+
+
 def _dag_reaches_both(graph: ControlFlowGraph, blocks: AbstractSet[int],
-                      exits: Tuple[int, int],
+                      exits: Tuple[int, AbstractSet[int]],
                       stubs: AbstractSet[int] = frozenset(),
                       start: Optional[int] = None) -> bool:
     """Every DAG block can reach both exits, staying inside the DAG.
@@ -189,7 +216,7 @@ def _dag_reaches_both(graph: ControlFlowGraph, blocks: AbstractSet[int],
     """
     body_entry, fallthrough = exits
     can_body = {body_entry}
-    can_fall = {fallthrough}
+    can_fall = set(fallthrough)
     changed = True
     while changed:
         changed = False
@@ -229,13 +256,44 @@ def _is_condition_block(ctx: _DagContext, start: int, target: int,
         > graph.blocks[target].start_offset
 
 
-def _preheader_witness(graph: ControlFlowGraph, header: int,
-                       fallthrough: int, core: AbstractSet[int]) -> bool:
-    """A condition block outside the core branching to header/fallthrough."""
-    return any(predecessor not in core
-               and set(_branch_targets(graph, predecessor))
-               == {header, fallthrough}
+def _preheader_witness(ctx: _DagContext, header: int,
+                       fallthrough: int) -> bool:
+    """A condition block outside the core branching to header/fallthrough.
+
+    The initial condition's fallthrough stub and the duplicated
+    condition's are distinct blocks to the same outer header; either
+    names the witness.
+    """
+    graph = ctx.graph
+    equivalents = _fallthrough_equivalents(ctx, header, fallthrough)
+    return any(predecessor not in ctx.core
+               and len(_branch_targets(graph, predecessor)) == 2
+               and header in _branch_targets(graph, predecessor)
+               and any(target in equivalents
+                       for target in _branch_targets(graph, predecessor))
                for predecessor in graph.blocks[header].predecessors)
+
+
+def _outer_stub_fallthrough(ctx: _DagContext, start: int,
+                            fallthrough: int) -> bool:
+    """An inner condition stub exiting straight to the outer header.
+
+    Its stub sits before the body work on rotated layouts and jumps
+    on the condition's line, where an else-arm ``continue`` threaded
+    to that header jumps on its own later line (a later-line or
+    threaded-tail stub): the outer header may be a ``while True``
+    pass-through that does not branch, and the stub's line, not the
+    header's shape, separates the two.
+    """
+    graph = ctx.graph
+    if fallthrough not in graph.jump_stub_blocks \
+            or fallthrough in graph.later_line_jump_stub_blocks \
+            or fallthrough in graph.threaded_tail_blocks:
+        return False
+    successors = graph.blocks[fallthrough].successors
+    return len(successors) == 1 \
+        and successors[0] in ctx.dominators.get(start, ()) \
+        and successors[0] != start
 
 
 def _fallthrough_is_genuine(ctx: _DagContext, start: int, body_entry: int,
@@ -246,16 +304,28 @@ def _fallthrough_is_genuine(ctx: _DagContext, start: int, body_entry: int,
     if fallthrough is None or fallthrough in ctx.core:
         return False
     body_offset = graph.blocks[body_entry].start_offset
-    if graph.blocks[fallthrough].start_offset <= body_offset:
+    if (_outer_stub_fallthrough(ctx, start, fallthrough)
+            or (fallthrough != start
+                and fallthrough in ctx.dominators.get(start, ()))) \
+            and all(graph.blocks[block].start_offset < body_offset
+                    for block in blocks):
+        # An inner condition exiting straight to its outer header
+        # (through a stub on the condition's line, or directly on
+        # the SETUP layout where the outer body work is the header):
+        # that header dominates the condition and sits before the
+        # body in offset order, where a guard arm sits after its
+        # guard and dominates nothing outside itself.
+        return _dag_reaches_both(graph, blocks,
+                                 (body_entry, {fallthrough}),
+                                 start=start)
+    if graph.blocks[fallthrough].start_offset <= body_offset \
+            or any(graph.blocks[block].start_offset >= body_offset
+                   for block in blocks) \
+            or _inside_body_span(graph, body_entry, fallthrough, ctx.core,
+                                 {start}) \
+            or _dead_break_stub(graph, fallthrough, blocks):
         return False
-    if any(graph.blocks[block].start_offset >= body_offset
-           for block in blocks):
-        return False
-    if _inside_body_span(graph, body_entry, fallthrough, ctx.core, {start}):
-        return False
-    if _dead_break_stub(graph, fallthrough, blocks):
-        return False
-    return _dag_reaches_both(graph, blocks, (body_entry, fallthrough),
+    return _dag_reaches_both(graph, blocks, (body_entry, {fallthrough}),
                              start=start)
 
 
@@ -295,7 +365,7 @@ def _condition_dag(ctx: _DagContext, start: int, body_entry: int
         return None
     assert fallthrough is not None
     if start not in graph.guard_only_blocks \
-            and _preheader_witness(graph, start, fallthrough, ctx.core):
+            and _preheader_witness(ctx, start, fallthrough):
         # The start block holds body work before a duplicated
         # condition (its lines go back to the loop line), entered
         # from the genuine condition DAG branching to it and the
@@ -347,6 +417,11 @@ def _walk_condition_dag(ctx: _DagContext, start: int, body_entry: int
                 work.append(target)
             elif fallthrough is None or fallthrough == target:
                 fallthrough = target
+            elif target in _fallthrough_equivalents(ctx, body_entry,
+                                                    fallthrough):
+                continue  # a compound condition's second stub to the
+                # same outer header is the same fallthrough merge,
+                # not a guard chain's second outside target
             else:
                 return None
     return blocks, fallthrough
@@ -390,6 +465,48 @@ def _condition_shape(ctx: _DagContext, header: int) -> Optional[_LoopShape]:
     return best
 
 
+def _continue_arm_guard(graph: ControlFlowGraph,
+                        source: int) -> Optional[int]:
+    """The guard whose arm reaches ``source`` by a single-successor chain.
+
+    A bare continue stub is the arm itself; work before the
+    ``continue``, or a ``try``/``with``/``finally`` cleanup copy
+    the guard branches to, sits between guard and jump in blocks
+    with one predecessor each. A merge with several predecessors
+    (the fallthrough merge, a handler join) names no single guard.
+    """
+    identity = source
+    seen = set()
+    while identity not in seen:
+        seen.add(identity)
+        predecessors = graph.blocks[identity].predecessors
+        if len(predecessors) != 1:
+            return None
+        predecessor = predecessors[0]
+        if len(_branch_targets(graph, predecessor)) == 2:
+            return predecessor if identity in _branch_targets(
+                graph, predecessor) else None
+        identity = predecessor
+    return None
+
+
+def _explicit_continue_source(graph: ControlFlowGraph, source: int) -> bool:
+    """Whether ``source`` jumps back on a ``continue``'s own evidence.
+
+    A later-line/threaded stub, work before the jump, a cleanup
+    copy (interval-end entry, cleanup jump, pop stub): where the
+    closing and fallthrough stubs jump on a loop line and carry
+    none of these.
+    """
+    interval_ends = {interval.end for interval in graph.intervals}
+    return source in graph.later_line_jump_stub_blocks \
+        or source in graph.threaded_tail_blocks \
+        or source in graph.explicit_jump_blocks \
+        or source in graph.cleanup_jump_blocks \
+        or source in graph.pop_stub_blocks \
+        or graph.blocks[source].start_offset in interval_ends
+
+
 def _duplicated_candidate(ctx: _DagContext, edge: BlockEdge,
                           body_entry: int, fallthrough: int
                           ) -> Optional[Tuple[int, Optional[int]]]:
@@ -401,6 +518,12 @@ def _duplicated_candidate(ctx: _DagContext, edge: BlockEdge,
     stub: Optional[int] = None
     candidate = source
     if source in graph.jump_stub_blocks:
+        if source in graph.later_line_jump_stub_blocks \
+                or source in graph.threaded_tail_blocks:
+            return None  # an explicit continue stub jumping to the
+            # condition block, not the duplicated condition's closing
+            # stub on the condition's line: the guard before it is
+            # inner body code, not a duplicated condition block
         predecessors = graph.blocks[source].predecessors
         if len(predecessors) != 1:
             return None
@@ -408,18 +531,45 @@ def _duplicated_candidate(ctx: _DagContext, edge: BlockEdge,
         stub = source
     body_offset = graph.blocks[body_entry].start_offset
     fall_offset = graph.blocks[fallthrough].start_offset
+    equivalents = _fallthrough_equivalents(ctx, body_entry, fallthrough)
     targets = _branch_targets(graph, candidate)
     if len(targets) != 2 or not all(
-            target in (body_entry, fallthrough)
+            target == body_entry or target in equivalents
             or (target in graph.jump_stub_blocks
                 and graph.blocks[target].successors == (body_entry,))
             or (target in ctx.core
                 and body_offset < graph.blocks[target].start_offset
-                < fall_offset
+                and (graph.blocks[target].start_offset < fall_offset
+                     or len(equivalents) > 1)
                 and len(_branch_targets(graph, target)) == 2)
             for target in targets):
         return None
     return candidate, stub
+
+
+def _inner_continue_back_edge(ctx: _DagContext, edge: BlockEdge,
+                              body_entry: int) -> bool:
+    """An inner loop's explicit ``continue`` to the shared condition.
+
+    It is not duplicated-condition flow, so it does not stop the
+    outer rotated headers folding: its guard sits inside a
+    genuine inner header after the body entry, where an outer
+    continue guard after the inner loop is dominated by the body
+    entry alone and a genuine inner header's own closing edge
+    carries no explicit-continue evidence.
+    """
+    graph = ctx.graph
+    source = edge.source_block
+    if source is None or not _explicit_continue_source(graph, source):
+        return False
+    guard = _continue_arm_guard(graph, source)
+    if guard is None:
+        return False
+    body_offset = graph.blocks[body_entry].start_offset
+    return any(header != body_entry
+               and graph.blocks[header].start_offset > body_offset
+               and header in ctx.dominators.get(guard, ())
+               for header in ctx.headers)
 
 
 def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
@@ -442,21 +592,26 @@ def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
     graph = ctx.graph
     body_offset = graph.blocks[body_entry].start_offset
     fall_offset = graph.blocks[fallthrough].start_offset
+    equivalents = _fallthrough_equivalents(ctx, body_entry, fallthrough)
     blocks: Set[int] = set()
     stubs: Set[int] = set()
     used: List[BlockEdge] = []
+    allowed = 0
     for edge in back_edges:
         found = _duplicated_candidate(ctx, edge, body_entry, fallthrough)
         if found is None:
-            if require_all:
+            if require_all and not _inner_continue_back_edge(
+                    ctx, edge, body_entry):
                 return None
+            allowed += 1
             continue
         candidate, stub = found
         blocks.add(candidate)
         if stub is not None:
             stubs.add(stub)
         used.append(edge)
-    if not blocks or (require_all and len(used) != len(back_edges)):
+    if not blocks or (require_all
+                      and len(used) + allowed != len(back_edges)):
         return None
     work = list(blocks)
     while work:
@@ -465,17 +620,19 @@ def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
             if predecessor in blocks or predecessor == body_entry:
                 continue
             targets = _branch_targets(graph, predecessor)
-            if len(targets) == 2 \
-                    and set(targets) <= blocks | {body_entry, fallthrough} \
+            offset = graph.blocks[predecessor].start_offset
+            in_span = body_offset < offset \
+                and (offset < fall_offset or len(equivalents) > 1)
+            if len(targets) == 2 and in_span \
+                    and set(targets) <= blocks | {body_entry} | equivalents \
                     | stubs \
-                    and body_offset < graph.blocks[predecessor].start_offset \
-                    < fall_offset \
                     and body_entry in ctx.dominators.get(predecessor, ()):
                 blocks.add(predecessor)
                 work.append(predecessor)
     if body_entry not in blocks \
             and body_entry not in graph.guard_only_blocks \
-            and fallthrough in _branch_targets(graph, body_entry) \
+            and any(target in equivalents
+                    for target in _branch_targets(graph, body_entry)) \
             and any(target in blocks | stubs
                     for target in _branch_targets(graph, body_entry)):
         # The body entry holds body work plus the first duplicated
@@ -483,14 +640,22 @@ def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
         # the fallthrough is duplicated-condition flow, not a break
         # guard in the body branching to the same tail.
         blocks.add(body_entry)
-    if any(not (block == body_entry
-                or body_offset < graph.blocks[block].start_offset < fall_offset)
-           or not set(_branch_targets(graph, block))
-           <= blocks | {body_entry, fallthrough} | stubs
-           for block in blocks) \
-            or _inside_body_span(graph, body_entry, fallthrough, ctx.core) \
+    in_span = all(
+        block == body_entry
+        or (body_offset < graph.blocks[block].start_offset
+            and (graph.blocks[block].start_offset < fall_offset
+                 or len(equivalents) > 1))
+        for block in blocks)
+    targets_inside = all(
+        set(_branch_targets(graph, block))
+        <= blocks | {body_entry} | equivalents | stubs
+        for block in blocks)
+    if not in_span or not targets_inside \
+            or (len(equivalents) == 1
+                and _inside_body_span(graph, body_entry, fallthrough,
+                                      ctx.core)) \
             or not _dag_reaches_both(graph, blocks,
-                                     (body_entry, fallthrough), stubs):
+                                     (body_entry, equivalents), stubs):
         return None
     return blocks, stubs, tuple(used)
 
@@ -505,6 +670,10 @@ def _duplicated_shape(ctx: _DagContext, header: int,
         source = edge.source_block
         if source is None:
             return None
+        if source in graph.jump_stub_blocks and (
+                source in graph.later_line_jump_stub_blocks
+                or source in graph.threaded_tail_blocks):
+            continue  # an inner continue stub, not duplicated flow
         candidate = source
         if source in graph.jump_stub_blocks:
             predecessors = graph.blocks[source].predecessors
@@ -515,12 +684,30 @@ def _duplicated_shape(ctx: _DagContext, header: int,
             target for target in _branch_targets(graph, candidate)
             if target not in ctx.core and target != header)
     if len(fallthroughs) != 1:
-        return None
+        # Distinct stubs to the same outer header are one merge;
+        # the latest is the duplicated condition's own stub.
+        equivalents = set()
+        for candidate in fallthroughs:
+            equivalents |= _fallthrough_equivalents(ctx, header, candidate)
+        if not fallthroughs or not fallthroughs <= equivalents \
+                or len(equivalents) == 1:
+            return None
+        fallthroughs = {max(fallthroughs,
+                            key=lambda block:
+                            graph.blocks[block].start_offset)}
     fallthrough = fallthroughs.pop()
-    duplicated = _duplicated_dag(ctx, header, fallthrough, back_edges, True)
-    if duplicated is None:
-        return None
-    blocks, stubs, _used = duplicated
+    duplicated = _duplicated_dag(ctx, header, fallthrough, back_edges, False)
+    blocks, stubs, used = duplicated if duplicated is not None \
+        else (set(), set(), [])
+    if duplicated is None or any(edge not in used
+           and not (edge.source_block in graph.jump_stub_blocks and (
+               edge.source_block in graph.later_line_jump_stub_blocks
+               or edge.source_block in graph.threaded_tail_blocks))
+           for edge in back_edges):
+        return None  # a back-edge the DAG does not explain is only
+        # sound as an inner loop's explicit continue to this shared
+        # condition block; any other unexplained back-edge means
+        # the header is a genuine inner header, not a body entry
     # The header itself branching to a stub back and an outside arm is
     # a while-True guard header, not a duplicated condition at the
     # body end. A rotated while's body entry is also entered from its
@@ -530,7 +717,7 @@ def _duplicated_shape(ctx: _DagContext, header: int,
     # break guard, say) whose break arm sits where a duplicated
     # condition's fallthrough would, not a duplicated condition.
     if (header in blocks and header in graph.guard_only_blocks) \
-            or not _preheader_witness(graph, header, fallthrough, ctx.core):
+            or not _preheader_witness(ctx, header, fallthrough):
         return None
     return _LoopShape((), header, fallthrough, tuple(sorted(blocks)),
                       tuple(sorted(stubs)))
@@ -539,14 +726,31 @@ def _duplicated_shape(ctx: _DagContext, header: int,
 def _continue_witness(graph: ControlFlowGraph, header: int, entry: int,
                       core: Set[int], back_sources: Set[int]) -> bool:
     """A guard in the entry core continuing to the pass-through header."""
+    interval_ends = {interval.end for interval in graph.intervals}
     for guard in core:
         targets = _branch_targets(graph, guard)
         if len(targets) != 2:
             continue
         for arm, other in ((targets[0], targets[1]),
                            (targets[1], targets[0])):
-            if other in core and _normal_reachable(
-                    graph, arm, {header, entry}) & back_sources:
+            if other not in core:
+                continue
+            reachable = _normal_reachable(graph, arm, {header, entry})
+            if not reachable & back_sources:
+                continue
+            # A genuine inner condition in the entry core branches
+            # to its fallthrough stub on the condition's line; a
+            # continue arm jumps on its own later line, after its
+            # work, or through a cleanup copy (an interval-end
+            # entry, pop stub or cleanup jump on the way back).
+            if any(identity in graph.later_line_jump_stub_blocks
+                   or identity in graph.threaded_tail_blocks
+                   or identity in graph.cleanup_jump_blocks
+                   or identity in graph.pop_stub_blocks
+                   or graph.blocks[identity].start_offset in interval_ends
+                   or (identity in graph.explicit_jump_blocks
+                       and identity not in graph.jump_stub_blocks)
+                   for identity in reachable):
                 return True
     return False
 
@@ -597,6 +801,12 @@ def _body_entry_fold(graph: ControlFlowGraph,
         entry = successors[0]
         if entry not in by_header or entry == header:
             continue
+        if entry in graph.head_marker_blocks:
+            continue  # a nested ``while True`` head merged with its
+            # first guard, behind a separate outer pass-through (see
+            # _guard_header_fold): its break stub jumps to the outer
+            # header exactly as a continue stub does, and the guard
+            # witness below would fold the inner loop away
         core = _natural_core(
             graph, entry,
             [edge.source_block for edge in by_header[entry]
@@ -634,8 +844,31 @@ def _guard_header_fold(graph: ControlFlowGraph,
         guard = successors[0]
         if guard not in by_header or guard == header:
             continue
+        if guard in graph.head_marker_blocks:
+            continue  # a nested ``while True`` head merged with its
+            # first guard, behind a separate outer pass-through: its
+            # break stub jumps to the outer header on a later line
+            # exactly as a continue stub does, but the head marker
+            # names the inner loop, where a genuine continue guard
+            # first in a ``while True`` merges with that loop's own
+            # head and leaves no separate pass-through before it
         targets = _branch_targets(graph, guard)
         if len(targets) != 2:
+            continue
+        # A genuine inner loop first in the body branches the same
+        # way: its fallthrough arm holds the remaining outer work
+        # and the closing jump back to the pass-through header.
+        # That header has a condition/duplicated shape of its own,
+        # where a continue guard's arm sits before the remaining
+        # body and names no fallthrough after it.
+        core = _natural_core(
+            graph, guard,
+            [edge.source_block for edge in by_header[guard]
+             if edge.source_block is not None])
+        ctx = _DagContext(graph, dominators, set(by_header), core)
+        if _condition_shape(ctx, guard) is not None \
+                or _duplicated_shape(ctx, guard, by_header[guard]) \
+                is not None:
             continue
         for arm, other in ((targets[0], targets[1]),
                            (targets[1], targets[0])):
@@ -645,9 +878,17 @@ def _guard_header_fold(graph: ControlFlowGraph,
             # work-then-continue block or cleanup copy whose only
             # successor is the header; the other arm is the
             # remaining body or a terminal/break arm. A genuine
-            # inner header's arms reach its own closing jump or the
-            # remaining body, never the outer header directly.
+            # inner header's fallthrough arm reaches the outer
+            # header directly too, through the remaining work and
+            # closing jump or a stub on the inner condition's line;
+            # a continue arm jumps on its own later line, after its
+            # work, or through cleanup.
             if graph.blocks[arm].successors != (header,):
+                continue
+            if arm not in graph.later_line_jump_stub_blocks \
+                    and not (arm in graph.explicit_jump_blocks
+                             and arm not in graph.jump_stub_blocks) \
+                    and arm not in graph.cleanup_jump_blocks:
                 continue
             if not any(edge.source_block == arm
                        for edge in by_header[header]):
@@ -657,329 +898,3 @@ def _guard_header_fold(graph: ControlFlowGraph,
                 continue
             return header, guard
     return _body_entry_fold(graph, by_header, dominators)
-
-
-def _pure_exit_stub(graph: ControlFlowGraph, identity: int) -> bool:
-    """Whether a block is only a return/raise stub (value already computed).
-
-    A pop stub carrying a threaded tail (``k(); return 2`` merged into the
-    pop's block) is merge code, not a pure exit stub.
-    """
-    return len(graph.blocks[identity].offsets) <= 3 and any(
-        edge.source_block == identity and edge.is_exit
-        and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
-        for edge in graph.edges)
-
-
-def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
-    """Whether a block in ``region`` jumps on to merge-like code.
-
-    That is a break passing through finally/with cleanup to the merge (the
-    code after the loop, which then returns), not a terminal branch: the
-    inline cleanup copy a guard arm holds (``try: break`` / ``finally:
-    cleanup()`` as the first body statement) is not an interval-end
-    entry, so the jump to the tail is the signal, wherever in the
-    region it sits. A return/raise through cleanup instead ends in
-    the copy, falls through sequentially into the next cleanup copy,
-    or jumps to a pure exit stub or the next cleanup copy; those
-    jumps do not reject the region.
-    """
-    interval_ends = {interval.end for interval in graph.intervals}
-    for edge in graph.edges:
-        if edge.source_block not in region or edge.target_block not in region:
-            continue
-        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
-                or edge.target_block == edge.source_block + 1:
-            continue
-        target = edge.target_block
-        if graph.blocks[target].start_offset in interval_ends \
-                or _pure_exit_stub(graph, target):
-            continue  # the next cleanup copy, or the return/raise stub
-        predecessors = graph.blocks[target].predecessors
-        if len(predecessors) >= 2 and all(
-                predecessor in region for predecessor in predecessors) \
-                and target - 1 in predecessors:
-            continue  # a join of the arm's own branches (a ternary
-            # work arm joining at its store/return, sequentially
-            # after one arm), not the merge tail both cleanup arms
-            # jump to
-        return True
-    return False
-
-
-def _terminal_region(graph: ControlFlowGraph, target: int,
-                     forbidden: Set[int]) -> Optional[Set[int]]:
-    """The return/raise branch region at ``target``, or ``None``.
-
-    A branch out of the body whose every path leaves the code object --
-    ``return 1 if y else 2``, a raise arm, a cleanup copy ending in
-    ``return`` -- is body code however many blocks it spans and whether
-    the guard sits in the header block. A region reaching the merge, the
-    header or body code is not terminal: that is a break or body flow.
-    """
-    region: Set[int] = set()
-    work = [target]
-    exits = False
-    while work:
-        identity = work.pop()
-        if identity in region:
-            continue
-        if identity in forbidden or not graph.blocks[identity].reachable:
-            return None
-        region.add(identity)
-        leaves = True
-        for edge in graph.edges:
-            if edge.source_block != identity:
-                continue
-            if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
-                continue  # handler ownership is TryRegion's (#461)
-            if edge.is_exit:
-                if edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE):
-                    exits = True
-                continue
-            if edge.target_block is None:
-                return None
-            leaves = False
-            work.append(edge.target_block)
-        if leaves and not any(
-                edge.source_block == identity and edge.is_exit
-                and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
-                for edge in graph.edges):
-            return None  # a leaf that only re-raises is a handler wrapper
-    if not exits or _cleanup_jump_out(graph, region):
-        return None
-    if any(identity in graph.pop_stub_blocks for identity in region):
-        # Branching work before a break duplicates the threaded tail
-        # into each arm (or joins at the pop): the pop stub inside
-        # the region is the break's iterator pop beside the tail,
-        # not a return arm. A return arm's pop shares the return's
-        # line and is not a pop stub.
-        return None
-    return region
-
-
-def _threaded_tail_skip(graph: ControlFlowGraph, edge: BlockEdge,
-                        back_sources: Sequence[int]) -> bool:
-    """Whether a branch target is the tail a break guard threads to.
-
-    The tail sits after the closing back-edge source; a short exit
-    block a guard-only branch reaches is a return arm (a try/except
-    arm whose return starts two lines past its guard), not a tail.
-    """
-    if edge.target_block not in graph.threaded_tail_blocks:
-        return False
-    target = graph.blocks[edge.target_block]
-    if target.start_offset <= max(
-            (graph.blocks[source].start_offset for source in back_sources),
-            default=-1):
-        return False
-    return edge.source_block not in graph.guard_only_blocks \
-        or len(target.offsets) > 4 or bool(target.successors)
-
-
-def _terminal_exit(edges: Sequence[BlockEdge]) -> bool:
-    """Whether any edge is a return/raise exit."""
-    return any(edge.is_exit and edge.exit_kind
-               in (ExitKind.RETURN, ExitKind.RAISE) for edge in edges)
-
-
-@dataclass(frozen=True)
-class _ArmContext:
-    """The sets a break-arm traversal reads: graph, forbidden body
-    flow, post-loop merge, already-owned arms and stub blocks."""
-
-    graph: ControlFlowGraph
-    forbidden: Set[int]
-    post_loop: Set[int]
-    allowed: Set[int]
-    stubs: Set[int]
-
-
-def _arm_block_targets(ctx: _ArmContext, identity: int,
-                       region: Set[int]
-                       ) -> Optional[Tuple[List[int], bool, bool]]:
-    """One arm block's successor targets, merge and terminal flags.
-
-    ``None`` when the block flows into the remaining body or header,
-    or only re-raises: body flow or a handler wrapper, not a break
-    arm. A break stub's successor outside the region is the merge
-    and stays outside; exception/cleanup transfers are ignored,
-    handler ownership being claimed separately.
-    """
-    outgoing = [edge for edge in ctx.graph.edges
-                if edge.source_block == identity]
-    targets: List[int] = []
-    merge = False
-    leaves = True
-    for edge in outgoing:
-        if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP) \
-                or edge.is_exit:
-            continue
-        if edge.target_block is None \
-                or edge.target_block in ctx.forbidden - ctx.allowed:
-            return None
-        leaves = False
-        if identity in ctx.stubs and edge.target_block not in region \
-                and edge.target_block not in ctx.allowed \
-                and edge.target_block not in ctx.post_loop:
-            merge = True  # the break stub's merge stays outside
-            continue
-        targets.append(edge.target_block)
-    if leaves and not _terminal_exit(outgoing):
-        return None
-    return targets, merge, _terminal_exit(outgoing)
-
-
-def _break_arm_region(graph: ControlFlowGraph, target: int,
-                      forbidden: Set[int], post_loop: Set[int],
-                      allowed: Set[int]) -> Optional[Set[int]]:
-    """The guarded arm at ``target`` ending in a ``break``, or ``None``.
-
-    An arm holding an inner loop, an ``assert``/``raise`` or a ``try``
-    before its ``break`` never reaches a back-edge source, so the
-    natural loop alone leaves it outside the body: the inner loop
-    recovers as a second root and the raise is lost. The arm is body
-    code up to its break stub; the merge the stub jumps to (the tail
-    after the loop, which may carry the tail's return in the stub
-    block itself) stays outside. A region reaching the header, the
-    remaining body or a barrier is body flow, not a break arm, and a
-    plain work arm with no inner loop, terminal exit or protected
-    interval needs no ownership expansion: its guard edge already
-    reads as the break. A terminal arm through a ``try`` whose entry
-    marker reads as a threaded tail is also accepted here, so the
-    handler discovery that repeats as the body expands can claim
-    its handler.
-    """
-    interval_starts = {interval.start for interval in graph.intervals}
-    stubs = set(graph.pop_stub_blocks) | set(graph.jump_stub_blocks) \
-        | set(graph.explicit_jump_blocks)
-    region: Set[int] = set()
-    work = [target]
-    merge = False
-    terminal = False
-    while work:
-        identity = work.pop()
-        if identity in region:
-            continue
-        if identity in allowed or identity in post_loop:
-            merge = True
-            continue
-        if identity in forbidden or not graph.blocks[identity].reachable:
-            return None
-        outgoing = [edge for edge in graph.edges
-                    if edge.source_block == identity]
-        if identity in stubs and not graph.blocks[identity].successors \
-                and _terminal_exit(outgoing):
-            # The break pop merged with the tail's return: the stub
-            # is the merge, not arm code, and the break edge into it
-            # is the exit.
-            merge = True
-            continue
-        region.add(identity)
-        outcome = _arm_block_targets(
-            _ArmContext(graph, forbidden, post_loop, allowed, stubs),
-            identity, region)
-        if outcome is None:
-            return None
-        targets, block_merge, block_terminal = outcome
-        merge = merge or block_merge
-        terminal = terminal or block_terminal
-        work.extend(targets)
-    protected = any(offset in interval_starts
-                    for identity in region
-                    for offset in graph.blocks[identity].offsets)
-    inner_loop = any(edge.source_block in region and edge.is_back
-                     and edge.target_block in region
-                     for edge in graph.edges)
-    if not (terminal or protected or inner_loop):
-        return None
-    if not merge and not (terminal and protected):
-        return None
-    return region
-
-
-def _terminal_skip(graph: ControlFlowGraph, edge: BlockEdge,
-                   arm_added: Set[int], interval_starts: Set[int],
-                   back_sources: Sequence[int]) -> bool:
-    """Whether an edge into a would-be terminal region is a break.
-
-    A break/handler stub target, the tail a break guard threads to,
-    or the merge a break arm's or handler's pop stub falls into is
-    not a return arm; a protected block's own pop-stub entry falling
-    through to its return copy is one.
-    """
-    assert edge.source_block is not None and edge.target_block is not None
-    stub_target = edge.target_block in graph.pop_stub_blocks \
-        or edge.target_block in graph.jump_stub_blocks
-    source_stub = edge.source_block in graph.jump_stub_blocks \
-        or (edge.source_block in graph.pop_stub_blocks
-            and graph.blocks[edge.source_block].start_offset
-            not in interval_starts) \
-        or (edge.source_block in arm_added
-            and edge.source_block in graph.explicit_jump_blocks)
-    return stub_target or source_stub \
-        or _threaded_tail_skip(graph, edge, back_sources)
-
-
-def _break_arm_entry(graph: ControlFlowGraph, edge: BlockEdge,
-                     body: Set[int], post_loop: Set[int],
-                     boundary: int) -> bool:
-    """Whether a guard edge enters a would-be break arm.
-
-    The arm entry sits before the closing jump, the fallthrough
-    seed or the dead closing stub the layout leaves at the body
-    end; a following loop a break guard threads straight to sits
-    after all three and is not an arm.
-    """
-    if edge.source_block not in body or edge.target_block is None \
-            or edge.polarity is None:
-        return False
-    if edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL):
-        return False
-    outside = edge.target_block in body \
-        or edge.target_block in post_loop \
-        or edge.target_block in graph.pop_stub_blocks \
-        or edge.target_block in graph.jump_stub_blocks \
-        or edge.target_block in graph.cleanup_blocks
-    return not outside \
-        and graph.blocks[edge.target_block].start_offset < boundary
-
-
-def _handler_break_copy(graph: ControlFlowGraph, edge: BlockEdge) -> bool:
-    """Whether a handler edge enters its break copy merged with the tail.
-
-    The copy's break pop sits at least two lines before the tail
-    code, where a handler return's pops sit on the return's line,
-    and the CFG's break-copy signal requires the ``POP_EXCEPT`` a
-    break leaving the handler carries: a handler raise after a
-    blank line has the line gap but no handler exit, and is body
-    code, not the merge. The copy is the merge, however the
-    handler match branches to it (SETUP layout).
-    """
-    target = edge.target_block
-    return target is not None \
-        and target in graph.break_copy_blocks \
-        and target in graph.pop_stub_blocks \
-        and not graph.blocks[target].successors \
-        and _terminal_exit([outgoing for outgoing in graph.edges
-                            if outgoing.source_block == target])
-
-
-def _sequential_break_copy(graph: ControlFlowGraph, edge: BlockEdge,
-                           seeds: Set[int]) -> bool:
-    """Whether handler work falls through into the break pop + tail.
-
-    The sequential copy sits past the fallthrough/else seed and at
-    the handler interval's end like a cleanup copy; it is the
-    merge, not a handler return arm.
-    """
-    target = edge.target_block
-    return target is not None and edge.source_block is not None \
-        and target == edge.source_block + 1 \
-        and edge.source_block in graph.pop_stub_blocks \
-        and target in graph.pop_stub_blocks \
-        and not graph.blocks[target].successors \
-        and _terminal_exit([outgoing for outgoing in graph.edges
-                            if outgoing.source_block == target]) \
-        and all(graph.blocks[target].start_offset
-                > graph.blocks[seed].start_offset for seed in seeds)
