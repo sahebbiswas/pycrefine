@@ -117,10 +117,12 @@ interval identities, so the same source compiled on 3.9-3.15 is asserted against
 one expected signature per shape in CI. Identity assertions activate per layer
 as each region type lands; this layer asserts loops.
 """
+from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .cfg import BlockEdge, ControlFlowGraph
+from .cfg import (BlockEdge, ControlFlowGraph, _can_reach_header,
+                  _dominators, _reraise_only)
 from .evidence import EdgeKind, ExitKind
 from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
 from .loop_shape import (_DagContext, _LoopShape, _break_arm_entry,
@@ -185,48 +187,6 @@ class RegionTree:
         if not 0 <= identity < len(self.loops):
             raise IndexError(f"no loop {identity!r} in a tree of {len(self.loops)} loops")
         return self.loops[identity]
-
-
-def _dominators(graph: ControlFlowGraph) -> Dict[int, Set[int]]:
-    """Dominator sets of reachable blocks, by iterative intersection."""
-    reachable = [block.identity for block in graph.blocks if block.reachable]
-    dominators = {identity: set(reachable) for identity in reachable}
-    if graph.entry_block is not None:
-        dominators[graph.entry_block] = {graph.entry_block}
-    changed = True
-    while changed:
-        changed = False
-        for identity in reachable:
-            if identity == graph.entry_block:
-                continue
-            predecessors = [pred for pred in graph.blocks[identity].predecessors
-                            if pred in dominators]
-            if not predecessors:
-                continue
-            new = set.intersection(*(dominators[pred] for pred in predecessors))
-            new.add(identity)
-            if new != dominators[identity]:
-                dominators[identity] = new
-                changed = True
-    return dominators
-
-
-
-
-def _can_reach_header(graph: ControlFlowGraph, start: int, header: int,
-                      barriers: Set[int]) -> bool:
-    """Whether ``start`` reaches ``header`` without passing a barrier."""
-    seen: Set[int] = set()
-    work = [start]
-    while work:
-        identity = work.pop()
-        if identity == header:
-            return True
-        if identity in seen or identity in barriers:
-            continue
-        seen.add(identity)
-        work.extend(graph.blocks[identity].successors)
-    return False
 
 
 def _fallthrough_targets(graph: ControlFlowGraph, header: int,
@@ -313,13 +273,6 @@ def _handler_blocks(graph: ControlFlowGraph, body: Set[int],
             block.identity for block in graph.blocks
             if entry.identity in dominators.get(block.identity, ()))
     return handler_blocks
-
-
-def _reraise_only(graph: ControlFlowGraph, identity: int) -> bool:
-    """Whether a block only re-raises: a handler wrapper leaf, not a merge."""
-    outgoing = [edge for edge in graph.edges if edge.source_block == identity]
-    return bool(outgoing) and all(
-        edge.is_exit and edge.exit_kind is ExitKind.RERAISE for edge in outgoing)
 
 
 def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
@@ -412,8 +365,6 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
                             and candidate in dominators.get(other, ())
                             for other in candidates))
     return seeds
-
-
 
 
 def _natural_body(graph: ControlFlowGraph, header: int,
@@ -741,14 +692,17 @@ def _merge_rotated_headers(graph: ControlFlowGraph,
         shapes.pop(body_entry, None)
 
 
-def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
-    """Recover the loop regions of one code object from its CFG. Pure.
+def _loop_headers_and_shapes(
+        graph: ControlFlowGraph, dominators: Dict[int, Set[int]]
+) -> Tuple[List[int], Dict[int, List[BlockEdge]], Dict[int, _LoopShape]]:
+    """Loop headers, back-edges and shapes, from the CFG alone.
 
-    Identity comes from back-edges alone: reachable edges whose target lies
-    behind their source, grouped by header block. Dead back-edge copies the
-    compiler emitted (unreachable sources) recover nothing.
+    Reachable back-edges grouped by header, rotated/guard headers
+    folded into their loop and a rotated outer loop's duplicated
+    closing edges shared with the inner header they target.
+    Recovery and validation both read this: a non-header back-edge
+    target is sound only as a folded shape's verified body entry.
     """
-    dominators = _dominators(graph)
     by_header: Dict[int, List[BlockEdge]] = {}
     for edge in graph.edges:
         if not edge.is_back or not edge.connects_blocks:
@@ -804,6 +758,16 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
         shape = _duplicated_shape(ctx, header, by_header[header])
         if shape is not None:
             shapes[header] = shape
+    return headers, by_header, shapes
+
+
+def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
+    """Recover the loop regions of one code object from its CFG. Pure.
+
+    Dead back-edge copies (unreachable sources) recover nothing.
+    """
+    dominators = _dominators(graph)
+    headers, by_header, shapes = _loop_headers_and_shapes(graph, dominators)
     bodies = {header: _natural_body(
         graph, header,
         [edge.source_block for edge in by_header[header]
@@ -869,13 +833,22 @@ def _validate_links(tree: RegionTree, loop: LoopRegion) -> List[str]:
 
 
 def _validate_loop(graph: ControlFlowGraph, tree: RegionTree,
-                   loop: LoopRegion) -> List[str]:
+                   loop: LoopRegion,
+                   shape_back_edges: Dict[int, List[BlockEdge]]
+                   ) -> List[str]:
     problems: List[str] = []
     body = set(loop.body_blocks)
     if not 0 <= loop.header_block < len(graph.blocks):
         problems.append(f"loop {loop.identity}: header outside graph")
     if loop.header_block not in body:
         problems.append(f"loop {loop.identity}: header outside body")
+    # Header/closing edges against the CFG shape: an inner loop's
+    # header or back-edges substituted for the outer loop's, a
+    # dropped closing edge or a duplicate all disagree with it.
+    if loop.header_block not in shape_back_edges:
+        problems.append(f"loop {loop.identity}: header is not a CFG loop header")
+    elif Counter(loop.back_edges) != Counter(shape_back_edges[loop.header_block]):
+        problems.append(f"loop {loop.identity}: back-edges do not match CFG loop shape")
     if len(body) != len(loop.body_blocks):
         problems.append(f"loop {loop.identity}: duplicate body blocks")
     if any(not 0 <= block < len(graph.blocks) for block in body):
@@ -898,6 +871,17 @@ def _validate_loop(graph: ControlFlowGraph, tree: RegionTree,
     problems.extend(_validate_children(tree, loop, body))
     return problems
 
+def _exit_edge_matches(graph: ControlFlowGraph, exit_: LoopExit) -> bool:
+    """Whether the exit's edge is the graph edge it claims to be."""
+    edge = exit_.edge
+    if edge not in graph.edges or edge.source_block != exit_.source_block:
+        return False
+    if exit_.kind in (ExitKind.RETURN, ExitKind.RAISE, ExitKind.RERAISE):
+        return edge.is_exit and edge.exit_kind is exit_.kind \
+            and exit_.target_block is None
+    return edge.target_block == exit_.target_block
+
+
 def _validate_exits(graph: ControlFlowGraph, loop: LoopRegion,
                     body: Set[int]) -> List[str]:
     """Exit sources in the body; targets sound for the exit kind."""
@@ -905,6 +889,8 @@ def _validate_exits(graph: ControlFlowGraph, loop: LoopRegion,
     for exit_ in loop.exits:
         if exit_.source_block not in body:
             problems.append(f"loop {loop.identity}: exit source outside body")
+        if not _exit_edge_matches(graph, exit_):
+            problems.append(f"loop {loop.identity}: exit edge does not match exit")
         target = exit_.target_block
         if exit_.kind in (ExitKind.RETURN, ExitKind.RAISE, ExitKind.RERAISE):
             if target is not None:
@@ -939,22 +925,34 @@ def _validate_children(tree: RegionTree, loop: LoopRegion,
     return problems
 
 
+def _validate_shape_coverage(
+        graph: ControlFlowGraph, tree: RegionTree
+) -> Tuple[List[str], Dict[int, List[BlockEdge]]]:
+    """Header-coverage problems and the shape's back-edges by header."""
+    headers, shape_back_edges, _shapes = _loop_headers_and_shapes(
+        graph, _dominators(graph))
+    problems = [] if Counter(loop.header_block for loop in tree.loops) \
+        == Counter(headers) else ["loops do not cover the CFG loop headers"]
+    return problems, shape_back_edges
+
+
 def validate_loop_regions(graph: ControlFlowGraph,
                           tree: RegionTree) -> Tuple[str, ...]:
     """Invariant violations in a recovered tree, empty when it is sound.
 
-    Checks the #459 invariants this layer owns: headers inside their bodies,
-    back-edges targeting their header from inside the body, children contained
-    in parents, sibling bodies disjoint or properly nested, exits leaving from
-    inside the body, parent/child links agreeing in both directions, parent
-    links acyclic, and traversal from the roots reaching every loop exactly
-    once. Violations are reported, never silently repaired.
+    Checks the #459 invariants this layer owns: headers and closing
+    back-edges matching the CFG's loop shape, headers inside their
+    bodies, children contained in parents, sibling bodies disjoint
+    or properly nested, exits on the graph edge they claim,
+    parent/child links agreeing both ways, parent links acyclic,
+    and root traversal reaching every loop once. Violations are
+    reported, never silently repaired.
     """
-    problems: List[str] = []
+    problems, shape_back_edges = _validate_shape_coverage(graph, tree)
     for index, loop in enumerate(tree.loops):
         if loop.identity != index:
             problems.append(f"loop {loop.identity}: identity is not its index")
-        problems.extend(_validate_loop(graph, tree, loop))
+        problems.extend(_validate_loop(graph, tree, loop, shape_back_edges))
         seen = {loop.identity}
         parent = loop.parent
         while parent is not None:

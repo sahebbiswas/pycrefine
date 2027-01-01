@@ -265,10 +265,12 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # Branch blocks holding a statement on an earlier line than the
     # branch: work merged before a guard, not a pure guard block.
     work_branch_blocks: Tuple[int, ...] = ()
-    # Blocks holding a pop run followed by code at least two lines
-    # later: a break pop merged with the post-loop tail (the
-    # loop-else clause sits between), as in a handler's break copy,
-    # where a handler return's pops sit on the return's own line.
+    # Blocks holding a handler-exit pop run followed by code at
+    # least two lines later: a break pop merged with the post-loop
+    # tail (the loop-else clause sits between), as in a handler's
+    # break copy, where a handler return's pops sit on the return's
+    # own line and a handler raise's match pops carry no
+    # ``POP_EXCEPT`` however many blank lines precede the raise.
     break_copy_blocks: Tuple[int, ...] = ()
 
     @property
@@ -565,11 +567,17 @@ def _mid_block_break_pop(effective: List[Tuple[str, Optional[int]]]) -> bool:
 
 
 def _break_copy(effective: List[Tuple[str, Optional[int]]]) -> bool:
-    """Whether a pop run is followed by code at least two lines later.
+    """Whether a handler-exit pop run precedes code two-plus lines on.
 
     That gap is the loop-``else`` clause between a ``break`` and the
     tail merged into its block, as in a handler's break copy; a
-    handler return's pops sit on the return's own line.
+    handler return's pops sit on the return's own line. The gap
+    alone is not evidence: a handler ``raise`` after a blank line
+    sits two-plus lines past its match pops, which carry no
+    ``POP_EXCEPT`` because the raise keeps the exception state,
+    where a break leaving a handler pops it (in the gap run, or
+    before cleanup work merged into the same block). Require that
+    handler-exit evidence at or before the gap run.
     """
     body = effective[1:] if effective and effective[0][0] in {"NOP", "RESUME"} \
         else effective
@@ -586,7 +594,8 @@ def _break_copy(effective: List[Tuple[str, Optional[int]]]) -> bool:
         gap = pop_line is not None and tail and tail[0][1] is not None \
             and tail[0][1] >= pop_line + 2
         if gap and tail[0][0] not in _STUB_TAIL_OPS \
-                and any(name != "POP_BLOCK" for name, _ in body[index:end]):
+                and any(name != "POP_BLOCK" for name, _ in body[index:end]) \
+                and any(name == "POP_EXCEPT" for name, _ in body[:end]):
             return True
         index = end
     return False
@@ -921,3 +930,50 @@ def build_cfg(instrs: Sequence[BytecodeInstruction],
     """
     ordered = sorted(instrs, key=lambda ins: ins.offset)
     return cfg_from_evidence(ordered, extract_evidence(ordered, entries))
+
+
+def _dominators(graph: ControlFlowGraph) -> Dict[int, Set[int]]:
+    """Dominator sets of reachable blocks, by iterative intersection."""
+    reachable = [block.identity for block in graph.blocks if block.reachable]
+    dominators = {identity: set(reachable) for identity in reachable}
+    if graph.entry_block is not None:
+        dominators[graph.entry_block] = {graph.entry_block}
+    changed = True
+    while changed:
+        changed = False
+        for identity in reachable:
+            if identity == graph.entry_block:
+                continue
+            predecessors = [pred for pred in graph.blocks[identity].predecessors
+                            if pred in dominators]
+            if not predecessors:
+                continue
+            new = set.intersection(*(dominators[pred] for pred in predecessors))
+            new.add(identity)
+            if new != dominators[identity]:
+                dominators[identity] = new
+                changed = True
+    return dominators
+
+
+def _can_reach_header(graph: ControlFlowGraph, start: int, header: int,
+                      barriers: Set[int]) -> bool:
+    """Whether ``start`` reaches ``header`` without passing a barrier."""
+    seen: Set[int] = set()
+    work = [start]
+    while work:
+        identity = work.pop()
+        if identity == header:
+            return True
+        if identity in seen or identity in barriers:
+            continue
+        seen.add(identity)
+        work.extend(graph.blocks[identity].successors)
+    return False
+
+
+def _reraise_only(graph: ControlFlowGraph, identity: int) -> bool:
+    """Whether a block only re-raises: a handler wrapper leaf, not a merge."""
+    outgoing = [edge for edge in graph.edges if edge.source_block == identity]
+    return bool(outgoing) and all(
+        edge.is_exit and edge.exit_kind is ExitKind.RERAISE for edge in outgoing)

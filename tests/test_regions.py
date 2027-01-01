@@ -108,6 +108,47 @@ _SIGNATURES = {
         "def f():\n    while True:\n        try:\n            g()\n"
         "        except ValueError:\n            raise ValueError(1)\n",
         (("loop", False, ("raise",), ()),)),
+    # A blank line (or handler work, or an inner handler) before a
+    # handler raise puts it two-plus lines past the match pops, the
+    # line gap a handler break copy's tail has; the raise carries no
+    # POP_EXCEPT, so it is not that copy and no break is invented.
+    "handler_raise_blank_line": (
+        "def f():\n    while True:\n        try:\n            g()\n"
+        "        except ValueError:\n\n            raise ValueError(1)\n",
+        (("loop", False, ("raise",), ()),)),
+    "handler_work_raise_blank_line": (
+        "def f():\n    while True:\n        try:\n            g()\n"
+        "        except ValueError:\n            h()\n\n"
+        "            raise ValueError(1)\n",
+        (("loop", False, ("raise",), ()),)),
+    "for_handler_raise_blank_line": (
+        "def f(xs):\n    for x in xs:\n        try:\n            g(x)\n"
+        "        except ValueError:\n\n            raise ValueError(1)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "raise"), ()),)),
+    "inner_handler_raise_blank_line": (
+        "def f():\n    while True:\n        try:\n            g()\n"
+        "        except ValueError:\n            try:\n                h()\n"
+        "            except TypeError:\n\n                raise ValueError(1)\n",
+        (("loop", False, ("raise",), ()),)),
+    # The genuine copies the gap names, POP_EXCEPT and all, stay
+    # merges: handler break through finally/with, and a raising tail.
+    "handler_break_finally_else": (
+        "def f(xs):\n    for x in xs:\n        try:\n            g(x)\n"
+        "        except ValueError:\n            try:\n                break\n"
+        "            finally:\n                cleanup()\n    else:\n"
+        "        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "handler_break_with_else": (
+        "def f(xs):\n    for x in xs:\n        try:\n            g(x)\n"
+        "        except ValueError:\n            with m():\n                break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "handler_break_else_raise_tail": (
+        "def f(xs):\n    for x in xs:\n        try:\n            g(x)\n"
+        "        except ValueError:\n            break\n    else:\n"
+        "        return 1\n    raise TypeError()\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
     "handler_break_then_for": (
         "def f(xs):\n    while True:\n        try:\n            g()\n"
         "        except ValueError:\n            break\n"
@@ -1074,6 +1115,55 @@ class TestLoopRegionIdentity(unittest.TestCase):
         self.assertTrue(
             any("back-edge is not a back edge" in item
                 for item in problems), problems)
+
+    def test_validate_checks_header_and_back_edges_against_shape(self):
+        # Substituting the inner loop's back-edges or header for the
+        # outer loop's keeps every endpoint inside the outer body, so
+        # only the CFG loop shape rejects it: a non-header target is
+        # sound only as a folded shape's verified body entry.
+        graph, tree = _tree(_SIGNATURES["nested_no_statement_between_heads"][0])
+        outer, inner = tree.loops
+        broken_trees = [
+            RegionTree((dataclasses.replace(
+                outer, back_edges=inner.back_edges), inner), tree.roots),
+            RegionTree((dataclasses.replace(
+                outer, header_block=inner.header_block), inner), tree.roots),
+            RegionTree((dataclasses.replace(
+                outer, back_edges=outer.back_edges + inner.back_edges),
+                inner), tree.roots),
+            RegionTree((dataclasses.replace(outer, back_edges=()), inner),
+                       tree.roots),
+            RegionTree((dataclasses.replace(
+                outer, back_edges=outer.back_edges * 2), inner), tree.roots),
+        ]
+        for broken in broken_trees:
+            problems = validate_loop_regions(graph, broken)
+            self.assertTrue(
+                any("CFG loop" in item for item in problems), problems)
+        # An exit fabricated around an unrelated edge is rejected too.
+        outside = next(block.identity for block in graph.blocks
+                       if block.identity not in outer.body_blocks)
+        fabricated = RegionTree(
+            (dataclasses.replace(
+                outer, exits=(LoopExit(ExitKind.BREAK, outer.header_block,
+                                       outside, outer.back_edges[0]),)),
+             inner), tree.roots)
+        problems = validate_loop_regions(graph, fabricated)
+        self.assertTrue(
+            any("exit edge does not match" in item for item in problems),
+            problems)
+
+    def test_validate_accepts_rotated_while_closing_to_body_entry(self):
+        # The valid rotated shape the shape check must not reject: a
+        # continue to the condition header plus closing flow to the
+        # body entry on rotated layouts, both naming one loop.
+        graph, tree = _tree(
+            "def f(c):\n    while c():\n        if c():\n"
+            "            continue\n        g()\n    k()\n    return 1\n")
+        self.assertEqual(len(tree.loops), 1)
+        self.assertEqual(validate_loop_regions(graph, tree), ())
+        self.assertEqual(semantic_signature(tree),
+                         (("loop", False, ("fallthrough", "continue"), ()),))
 
     def test_guarded_continue_through_finally_is_not_exponential(self):
         # Sequential conditionals in a finally copy merge and

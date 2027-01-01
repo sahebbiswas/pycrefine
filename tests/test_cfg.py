@@ -672,7 +672,7 @@ class TestDeterminismAndPurity(_CfgAssertions):
 
         instrs = [
             instr(0, "LOAD_FAST", 2), instr(2, "POP_JUMP_IF_FALSE", 2),
-            instr(4, "POP_TOP", 3), instr(6, "LOAD_CONST", 6),
+            instr(4, "POP_EXCEPT", 3), instr(6, "LOAD_CONST", 6),
             instr(8, "RETURN_VALUE", 6),
             instr(10, "POP_TOP", 7), instr(12, "LOAD_CONST", 8),
             instr(14, "RETURN_VALUE", 8),
@@ -689,9 +689,19 @@ class TestDeterminismAndPurity(_CfgAssertions):
                     for block in graph.blocks}
         self.assertEqual(graph.pop_stub_blocks, (by_start[4],))
         # The same gap names the break copy: a handler return's pops
-        # sit on the return's line, a break copy's pop at least two
-        # lines before the tail merged into its block.
+        # sit on the return's line, a break copy's handler-exit pop
+        # at least two lines before the tail merged into its block.
         self.assertEqual(graph.break_copy_blocks, (by_start[4],))
+
+        # The gap without handler-exit evidence is a handler raise
+        # after a blank line, whose match pops carry no POP_EXCEPT:
+        # still a pop stub, not a break copy.
+        instrs[2] = instr(4, "POP_TOP", 3)
+        graph = cfg_from_evidence(instrs, CodeEvidence((), tuple(edges)))
+        by_start = {block.start_offset: block.identity
+                    for block in graph.blocks}
+        self.assertEqual(graph.pop_stub_blocks, (by_start[4],))
+        self.assertEqual(graph.break_copy_blocks, ())
 
     def test_duplicate_offsets_classify_stubs_order_independently(self):
         # A cache entry sharing the END_FOR offset must not change the

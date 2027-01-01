@@ -949,9 +949,12 @@ def _handler_break_copy(graph: ControlFlowGraph, edge: BlockEdge) -> bool:
     """Whether a handler edge enters its break copy merged with the tail.
 
     The copy's break pop sits at least two lines before the tail
-    code, where a handler return's pops sit on the return's line;
-    the copy is the merge, however the handler match branches to
-    it (SETUP layout).
+    code, where a handler return's pops sit on the return's line,
+    and the CFG's break-copy signal requires the ``POP_EXCEPT`` a
+    break leaving the handler carries: a handler raise after a
+    blank line has the line gap but no handler exit, and is body
+    code, not the merge. The copy is the merge, however the
+    handler match branches to it (SETUP layout).
     """
     target = edge.target_block
     return target is not None \
