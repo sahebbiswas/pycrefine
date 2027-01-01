@@ -22,9 +22,11 @@ from pycrefine.instructions import BytecodeInstruction
 
 def _line(ins):
     # BytecodeInstruction.starts_line is a line number; dis reports a bool
-    # there on 3.13+, where the line itself is in positions.
+    # flag there on 3.13+.
     if isinstance(ins.starts_line, bool):
-        return ins.positions.lineno if ins.positions else None
+        # Match production normalisation (decompiler/base.py): a false flag
+        # is not a line start; a true flag's number is in line_number.
+        return getattr(ins, "line_number", None) if ins.starts_line else None
     return ins.starts_line
 
 
