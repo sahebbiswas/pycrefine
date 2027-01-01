@@ -72,11 +72,27 @@ def _entry_guarded(graph: ControlFlowGraph, entries: Set[int], identity: int,
 
 
 def _through_entry(graph: ControlFlowGraph, entries: Set[int], identity: int,
-                   visiting: Set[int]) -> bool:
-    """Every path into ``identity`` passes a guard-entered copy entry."""
+                   visiting: Set[int],
+                   memo: Optional[Dict[int, bool]] = None) -> bool:
+    """Every path into ``identity`` passes a guard-entered copy entry.
+
+    Each block's predecessor subgraph is evaluated once and memoised:
+    a cleanup copy holding sequential conditionals merges and
+    re-branches, so walking every path back through it is exponential
+    in the number of conditionals. A cycle that avoids a
+    guard-entered entry fails, as it did unmemoised: a block whose
+    evaluation reaches a block already being evaluated has a path
+    that loops without passing an entry, and that failure is the
+    block's own result, so memoising it is sound.
+    """
+    if memo is None:
+        memo = {}
+    if identity in memo:
+        return memo[identity]
     if identity in entries:
         ok, guarded = _entry_guarded(graph, entries, identity, set())
         if ok and guarded:
+            memo[identity] = True
             return True
         # Otherwise this entry is a later cleanup layer entered from an
         # earlier copy's descendant blocks; keep walking back to the entry
@@ -89,19 +105,17 @@ def _through_entry(graph: ControlFlowGraph, entries: Set[int], identity: int,
     edges = _incoming(graph, identity,
                       (EdgeKind.NORMAL, EdgeKind.CONDITIONAL,
                        EdgeKind.EXCEPTION, EdgeKind.CLEANUP))
-    if not edges:
-        return False
-    for edge in edges:
-        if edge.source_block is None:
-            return False
+    result = bool(edges) and all(
+        edge.source_block is not None
         # Every predecessor must itself be copy code: a guard branch
         # straight here fails because the guard block is not, while a
         # conditional inside the copy (a conditional finally body, a
         # handler match) branches from copy code and stays copy code.
-        if not _through_entry(graph, entries, edge.source_block,
-                              visiting | {identity}):
-            return False
-    return True
+        and _through_entry(graph, entries, edge.source_block,
+                           visiting | {identity}, memo)
+        for edge in edges)
+    memo[identity] = result
+    return result
 
 
 def _guarded_cleanup_copy(graph: ControlFlowGraph, source_block: int) -> bool:

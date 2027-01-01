@@ -55,7 +55,19 @@ so it recovers as one loop rather than a phantom child, and its break /
 return arms through cleanup are exits: the inline cleanup copy jumps to the
 merge tail, and a break threaded straight to that tail is named by the tail
 starting at least two lines past the guard, the ``break`` statement sitting
-between. What remains indistinguishable: a bare ``continue`` as the body's
+between. A compound guard spanning lines is guard-only by its operand
+lines, the jump carrying the statement's opening line behind its later
+operands, where body work before a duplicated condition steps back to the
+condition's line; an ``or`` guard chain merged into the header branches
+back to it and is not a condition DAG, whose next block never does. An arm
+holding an inner loop, an ``assert`` or a ``try`` before its ``break`` is
+body code up to the break merge -- the inner loop a child, the raise an
+exit, the post-loop tail outside -- where a following loop a break guard
+threads straight to sits after the closing jump and fallthrough seed the
+arm entry precedes. Handler discovery repeats as the body expands, so a
+terminal or break arm holding a ``try`` claims its handler once the arm is
+body code, with the handler's break copy merged into the tail pruned back
+out as the merge. What remains indistinguishable: a bare ``continue`` as the body's
 last statement (body-end flow on every layout), a guarded one as the last
 statement (body-end in a ``for`` loop and on non-rotated layouts, a continue
 on rotated layouts), a ``continue`` on its guard's line with only an exit
@@ -75,7 +87,15 @@ marker; a ``while True`` break threaded to an implicit or bare tail likewise
 reads as ``return`` on some layouts, the tail carrying no work to name it. A
 ``while True`` guard whose ``else`` arm returns with no work after it reads
 as fallthrough on the SETUP layout, the arm sitting where a condition's
-fallthrough would. Comprehensions inlined on 3.12+, ``SEND`` delegation loops
+fallthrough would; an ``or`` break guard with work after it likewise reads
+as fallthrough plus break there, its second block branching to the
+remaining work like a condition's, and an arm holding an ``assert``, a
+``try`` or a ``with`` before its ``break``, with remaining work after it
+(and an ``assert`` arm even without it) and a bare ``return`` tail,
+invents an ``else`` on 3.10 and 3.12-3.15, the bare tail sitting where
+an ``else`` clause would; only a tail whose work spans enough lines
+past the break pop names the merge and reads correctly -- a short tail
+can still invent the ``else`` -- as does the bare tail on 3.9/3.11. Comprehensions inlined on 3.12+, ``SEND`` delegation loops
 and ``async for`` also carry back-edges and can recover as loops or extra
 nesting, since the evidence vocabulary does not yet name them (#532); an
 explicit ``continue`` in an except clause is not reported, being
@@ -103,11 +123,15 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind, ExitKind
 from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
-from .loop_shape import (_DagContext, _LoopShape, _guard_header_fold,
-                         _condition_dag, _condition_shape,
-                         _dead_break_stub, _duplicated_dag,
-                         _duplicated_shape, _inside_body_span,
-                         _natural_core, _reachable_from)
+from .loop_shape import (_DagContext, _LoopShape, _break_arm_entry,
+                         _break_arm_region, _condition_dag,
+                         _condition_shape, _dead_break_stub,
+                         _duplicated_dag, _duplicated_shape,
+                         _guard_header_fold, _handler_break_copy,
+                         _inside_body_span,
+                         _natural_core, _reachable_from,
+                         _sequential_break_copy,
+                         _terminal_region, _terminal_skip)
 
 
 @dataclass(frozen=True)
@@ -226,6 +250,28 @@ def _fallthrough_targets(graph: ControlFlowGraph, header: int,
              or (edge.target_block in graph.jump_stub_blocks
                  and graph.blocks[edge.target_block].successors == (header,)))
         for edge in graph.edges)
+    if not guard_header:
+        # A compound ``or`` guard merged into the header branches
+        # to its arm from the first block and back to the header
+        # from the chain's later blocks, which branch on the
+        # first block's line; a genuine condition chain branches
+        # to the body entry and the fallthrough, never back.
+        chain = {header}
+        changed = True
+        while changed:
+            changed = False
+            for edge in graph.edges:
+                if edge.source_block in chain \
+                        and edge.target_block in graph.same_line_branch_blocks \
+                        and edge.target_block not in chain \
+                        and edge.polarity is not None:
+                    chain.add(edge.target_block)
+                    changed = True
+        guard_header = any(
+            edge.source_block in chain - {header}
+            and edge.target_block == header
+            and edge.polarity is not None
+            for edge in graph.edges)
     if guard_header or header in graph.head_marker_blocks:
         return set()
     # An else-arm break/return guard merged into the header branches
@@ -299,14 +345,29 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
     candidates: Set[int] = set()
     exit_candidates: Set[int] = set()
     for edge in graph.edges:
-        if edge.source_block not in handler_blocks or edge.target_block is None:
+        if edge.source_block not in handler_blocks \
+                or edge.target_block is None \
+                or edge.target_block in body \
+                or edge.target_block == header:
             continue
-        if edge.target_block in body or edge.target_block == header:
+        if _handler_break_copy(graph, edge):
+            candidates.add(edge.target_block)
+            exit_candidates.add(edge.target_block)
             continue
-        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
-                or edge.target_block == edge.source_block + 1:
-            continue  # only a non-sequential unconditional jump can be a break
-        if graph.blocks[edge.target_block].start_offset in interval_ends:
+        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None:
+            continue
+        sequential_copy = _sequential_break_copy(graph, edge, seeds)
+        if edge.target_block == edge.source_block + 1 \
+                and not sequential_copy:
+            continue  # only a non-sequential unconditional jump can be
+            # a break, or handler work falling through sequentially
+            # into the break pop merged with the tail's return, past
+            # the fallthrough/else seed: that copy is the merge, not
+            # a handler return arm, although it sits at the handler
+            # interval's end like a cleanup copy
+        if not sequential_copy \
+                and graph.blocks[edge.target_block].start_offset \
+                in interval_ends:
             continue  # a cleanup copy the break/return passes through
         if _can_reach_header(graph, edge.target_block, header, barriers):
             continue  # handler fallthrough flow back to the header
@@ -353,184 +414,108 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
     return seeds
 
 
-def _pure_exit_stub(graph: ControlFlowGraph, identity: int) -> bool:
-    """Whether a block is only a return/raise stub (value already computed).
-
-    A pop stub carrying a threaded tail (``k(); return 2`` merged into the
-    pop's block) is merge code, not a pure exit stub.
-    """
-    return len(graph.blocks[identity].offsets) <= 3 and any(
-        edge.source_block == identity and edge.is_exit
-        and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
-        for edge in graph.edges)
-
-
-def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
-    """Whether a block in ``region`` jumps on to merge-like code.
-
-    That is a break passing through finally/with cleanup to the merge (the
-    code after the loop, which then returns), not a terminal branch: the
-    inline cleanup copy a guard arm holds (``try: break`` / ``finally:
-    cleanup()`` as the first body statement) is not an interval-end
-    entry, so the jump to the tail is the signal, wherever in the
-    region it sits. A return/raise through cleanup instead ends in
-    the copy, falls through sequentially into the next cleanup copy,
-    or jumps to a pure exit stub or the next cleanup copy; those
-    jumps do not reject the region.
-    """
-    interval_ends = {interval.end for interval in graph.intervals}
-    for edge in graph.edges:
-        if edge.source_block not in region or edge.target_block not in region:
-            continue
-        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
-                or edge.target_block == edge.source_block + 1:
-            continue
-        target = edge.target_block
-        if graph.blocks[target].start_offset in interval_ends \
-                or _pure_exit_stub(graph, target):
-            continue  # the next cleanup copy, or the return/raise stub
-        predecessors = graph.blocks[target].predecessors
-        if len(predecessors) >= 2 and all(
-                predecessor in region for predecessor in predecessors) \
-                and target - 1 in predecessors:
-            continue  # a join of the arm's own branches (a ternary
-            # work arm joining at its store/return, sequentially
-            # after one arm), not the merge tail both cleanup arms
-            # jump to
-        return True
-    return False
-
-
-def _terminal_region(graph: ControlFlowGraph, target: int,
-                     forbidden: Set[int]) -> Optional[Set[int]]:
-    """The return/raise branch region at ``target``, or ``None``.
-
-    A branch out of the body whose every path leaves the code object --
-    ``return 1 if y else 2``, a raise arm, a cleanup copy ending in
-    ``return`` -- is body code however many blocks it spans and whether
-    the guard sits in the header block. A region reaching the merge, the
-    header or body code is not terminal: that is a break or body flow.
-    """
-    region: Set[int] = set()
-    work = [target]
-    exits = False
-    while work:
-        identity = work.pop()
-        if identity in region:
-            continue
-        if identity in forbidden or not graph.blocks[identity].reachable:
-            return None
-        region.add(identity)
-        leaves = True
-        for edge in graph.edges:
-            if edge.source_block != identity:
-                continue
-            if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
-                continue  # handler ownership is TryRegion's (#461)
-            if edge.is_exit:
-                if edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE):
-                    exits = True
-                continue
-            if edge.target_block is None:
-                return None
-            leaves = False
-            work.append(edge.target_block)
-        if leaves and not any(
-                edge.source_block == identity and edge.is_exit
-                and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
-                for edge in graph.edges):
-            return None  # a leaf that only re-raises is a handler wrapper
-    if not exits or _cleanup_jump_out(graph, region):
-        return None
-    if any(identity in graph.pop_stub_blocks for identity in region):
-        # Branching work before a break duplicates the threaded tail
-        # into each arm (or joins at the pop): the pop stub inside
-        # the region is the break's iterator pop beside the tail,
-        # not a return arm. A return arm's pop shares the return's
-        # line and is not a pop stub.
-        return None
-    return region
-
-
-def _threaded_tail_skip(graph: ControlFlowGraph, edge: BlockEdge,
-                        back_sources: Sequence[int]) -> bool:
-    """Whether a branch target is the tail a break guard threads to.
-
-    The tail sits after the closing back-edge source; a short exit
-    block a guard-only branch reaches is a return arm (a try/except
-    arm whose return starts two lines past its guard), not a tail.
-    """
-    if edge.target_block not in graph.threaded_tail_blocks:
-        return False
-    target = graph.blocks[edge.target_block]
-    if target.start_offset <= max(
-            (graph.blocks[source].start_offset for source in back_sources),
-            default=-1):
-        return False
-    return edge.source_block not in graph.guard_only_blocks \
-        or len(target.offsets) > 4 or bool(target.successors)
 
 
 def _natural_body(graph: ControlFlowGraph, header: int,
                   back_sources: Sequence[int],
                   dominators: Dict[int, Set[int]],
                   shape: Optional[_LoopShape] = None) -> Set[int]:
-    """The loop body: natural loop, handler code and terminal branches.
+    """The loop body: natural loop, handler code and guarded arms.
 
     Reverse reachability from the back-edge sources gives the natural loop,
     but a ``return``/``raise`` branch inside the body never reaches a
-    back-edge source, and handler code is reached by exception transfer;
-    both are added below, with the post-loop tail the handler entry may
-    dominate pruned back out. No offset window is used: a handler jump
-    back from a cold offset would otherwise swallow the post-loop merge
-    and any following loop.
+    back-edge source, an arm holding an inner loop or an ``assert``
+    before its ``break`` reaches only the break merge, and handler
+    code is reached by exception transfer; all are added below, with
+    the post-loop tail the handler entry may dominate pruned back
+    out. Discovery repeats as the body expands: a terminal or break
+    arm holding a ``try`` claims its handler only once the arm is
+    body code, and that handler's own arms then expand the same way.
     """
     body = _natural_core(graph, header, back_sources)
     barriers = dominators.get(header, set()) - {header}
-    handler_blocks = _handler_blocks(graph, body, dominators)
-    seeds = _merge_seeds(
-        _LoopContext(graph, header, body, shape, dominators), handler_blocks)
-    post_loop = _reachable_from(graph, header, seeds, barriers)
-    body.update(handler_blocks - post_loop)
-    # Terminal branches: a guarded return/raise arm, from the header block
-    # or any body/handler block, spanning as many blocks as it needs. A
-    # jump stub straight to the merge is a break, not a terminal branch;
-    # where the compiler threads that break to the following return block
-    # the two are the same shape and the exit can read as return (#534).
+    interval_starts = {interval.start for interval in graph.intervals}
     terminal_added: Set[int] = set()
-    changed = True
-    while changed:
-        changed = False
+    arm_added: Set[int] = set()
+    while True:
+        handler_blocks = _handler_blocks(graph, body, dominators)
+        seeds = _merge_seeds(
+            _LoopContext(graph, header, body, shape, dominators),
+            handler_blocks)
+        post_loop = _reachable_from(graph, header, seeds, barriers)
+        added = handler_blocks - post_loop - body
+        body.update(added)
+        # Terminal branches: a guarded return/raise arm, from the
+        # header block or any body/handler block, spanning as many
+        # blocks as it needs. A jump stub straight to the merge is
+        # a break, not a terminal branch; where the compiler threads
+        # that break to the following return block the two are the
+        # same shape and the exit can read as return (#534).
+        changed = True
+        while changed:
+            changed = False
+            for edge in graph.edges:
+                if edge.source_block not in body \
+                        or edge.target_block is None:
+                    continue
+                # A guarded arm branches to the terminal region; a
+                # return/raise through with/finally/try-else cleanup
+                # instead falls through unconditionally from body
+                # code into the cleanup copy that ends in the exit,
+                # so unconditional edges count too. The post-loop
+                # tail is forbidden either way, which is what stops
+                # body flow into the merge reading as a terminal
+                # branch.
+                if _terminal_skip(graph, edge, arm_added,
+                                  interval_starts, back_sources):
+                    continue
+                if edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL) \
+                        or edge.target_block in body \
+                        or edge.target_block in post_loop:
+                    continue
+                region = _terminal_region(
+                    graph, edge.target_block,
+                    (body - terminal_added - arm_added) | post_loop
+                    | barriers | {header})
+                if region is not None:
+                    # Arms sharing one cleanup copy (a ternary return
+                    # through with) reach a block an earlier arm
+                    # already added; that block is terminal code, not
+                    # the body flow the forbidden set exists to keep
+                    # out.
+                    added.update(region - body)
+                    terminal_added.update(region)
+                    body.update(region)
+                    changed = True
+        # Break arms: a guard branch into an arm holding an inner
+        # loop, an assert/raise or a try before its break. The arm
+        # entry sits before the closing jump, the fallthrough seed
+        # or the dead closing stub the layout leaves at the body
+        # end; a following loop a break guard threads straight to
+        # sits after all three and is not an arm.
+        boundary = max(
+            [graph.blocks[source].start_offset for source in back_sources]
+            + [graph.blocks[seed].start_offset for seed in seeds]
+            + [graph.blocks[stub].start_offset
+               for stub in graph.jump_stub_blocks
+               if not graph.blocks[stub].reachable
+               and graph.blocks[stub].successors == (header,)],
+            default=-1)
         for edge in graph.edges:
-            if edge.source_block not in body or edge.target_block is None:
+            if not _break_arm_entry(graph, edge, body, post_loop,
+                                    boundary):
                 continue
-            # A guarded arm branches to the terminal region; a return/raise
-            # through with/finally/try-else cleanup instead falls through
-            # unconditionally from body code into the cleanup copy that
-            # ends in the exit, so unconditional edges count too. The
-            # post-loop tail is forbidden either way, which is what stops
-            # body flow into the merge reading as a terminal branch.
-            if edge.target_block in graph.pop_stub_blocks \
-                    or edge.target_block in graph.jump_stub_blocks \
-                    or _threaded_tail_skip(graph, edge, back_sources):
-                continue  # a break/handler stub or the tail a break
-                # guard threads to, not a return arm
-            if edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL) \
-                    or edge.target_block in body \
-                    or edge.target_block in post_loop:
-                continue
-            region = _terminal_region(
+            assert edge.target_block is not None
+            region = _break_arm_region(
                 graph, edge.target_block,
-                (body - terminal_added) | post_loop | barriers | {header})
+                (body - terminal_added - arm_added) | barriers | {header},
+                post_loop, terminal_added | arm_added)
             if region is not None:
-                # Arms sharing one cleanup copy (a ternary return through
-                # with) reach a block an earlier arm already added; that
-                # block is terminal code, not the body flow the forbidden
-                # set exists to keep out.
-                terminal_added.update(region)
+                added.update(region - body)
+                arm_added.update(region)
                 body.update(region)
-                changed = True
-    return body
+        if not added:
+            return body
 
 
 def _closing_back_edge(back_edges: Sequence[BlockEdge]) -> Optional[BlockEdge]:
@@ -896,6 +881,11 @@ def _validate_loop(graph: ControlFlowGraph, tree: RegionTree,
     if any(not 0 <= block < len(graph.blocks) for block in body):
         problems.append(f"loop {loop.identity}: body block outside graph")
     for edge in loop.back_edges:
+        if not edge.is_back:
+            problems.append(f"loop {loop.identity}: back-edge is not a back edge")
+            # a forward edge between body blocks is body flow, however
+            # its endpoints sit; a rotated while's closing edge is a
+            # back edge to the body entry and passes this check
         if edge.target_block != loop.header_block \
                 and edge.target_block not in body:
             problems.append(f"loop {loop.identity}: back-edge misses header")

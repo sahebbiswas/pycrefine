@@ -569,10 +569,12 @@ _SIGNATURES = {
         "    else:\n        return 1\n    return 2\n",
         (("loop", True, ("fallthrough", "break"), ()),)),
     "assert_before_break_else_return": (
-        "def f(xs):\n    for x in xs:\n        if x:\n"
-        "            assert x\n            break\n"
+        # The assertion is on ``y``, not the guard's ``x``, so the
+        # raise is a real exit of the arm, not a dead one.
+        "def f(xs, y):\n    for x in xs:\n        if x:\n"
+        "            assert y\n            break\n"
         "    else:\n        return 1\n    return 2\n",
-        (("loop", True, ("fallthrough", "break"), ()),)),
+        (("loop", True, ("fallthrough", "break", "raise"), ()),)),
     "branching_work_before_return_ternary_else_return": (
         # The return sibling: the same branching work, then return,
         # invents no break and names no else.
@@ -822,6 +824,124 @@ _SIGNATURES = {
         "            break\n"
         "    k()\n    x = 1\n    return x\n",
         (("loop", False, ("fallthrough", "break"), ()),)),
+    # Fix round 9 (PR #538 re-review): a multiline compound guard's
+    # jump carries the statement's opening line, behind its second
+    # operand, and an ``or`` guard chain merged into the header is
+    # not a condition; an arm holding an inner loop, an assert or a
+    # try before its break is body code up to the break merge, so
+    # the inner loop is a child and the raise survives; and handler
+    # discovery repeats as the body expands, so a terminal arm's
+    # handler raise is claimed on every layout.
+    "multiline_and_guard_return": (
+        "def f(c):\n    while True:\n        if (c\n"
+        "                and c):\n            return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "multiline_or_guard_return": (
+        "def f(c):\n    while True:\n        if (c\n"
+        "                or c):\n            return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "multiline_and_guard_calls_return": (
+        "def f(c):\n    while True:\n        if (c()\n"
+        "                and c()):\n            return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "multiline_and_guard_raise": (
+        "def f(c):\n    while True:\n        if (c\n"
+        "                and c):\n            raise ValueError(1)\n",
+        (("loop", False, ("raise",), ()),)),
+    "or_guard_return": (
+        "def f(c):\n    while True:\n        if c or c:\n"
+        "            return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "arm_inner_loop_break_else": (
+        "def f(xs, ys):\n    for x in xs:\n        if x:\n"
+        "            for y in ys:\n                h(y)\n"
+        "            break\n    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "arm_inner_loop_break_no_else": (
+        "def f(xs, ys):\n    for x in xs:\n        if x:\n"
+        "            for y in ys:\n                g(y)\n"
+        "            break\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "arm_assert_inner_loop_break_else": (
+        "def f(xs, ys, y):\n    for x in xs:\n        if x:\n"
+        "            assert y\n            for z in ys:\n"
+        "                h(z)\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break", "raise"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "arm_inner_loop_assert_break_else": (
+        "def f(xs, ys, y):\n    for x in xs:\n        if x:\n"
+        "            for z in ys:\n                h(z)\n"
+        "            assert y\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break", "raise"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "arm_inner_loop_break_while_true": (
+        "def f(c, xs):\n    while True:\n        if c:\n"
+        "            for x in xs:\n                h(x)\n"
+        "            break\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("break",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "else_arm_inner_loop_break": (
+        "def f(xs, ys):\n    for x in xs:\n        if x:\n"
+        "            g(x)\n        else:\n"
+        "            for z in ys:\n                h(z)\n"
+        "            break\n    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    "arm_try_raise_handler_break_else": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                g()\n"
+        "            except ValueError:\n"
+        "                raise TypeError()\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break", "raise"), ()),)),
+    "handler_terminal_arm": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                return g()\n"
+        "            except ValueError:\n"
+        "                raise TypeError()\n    return 0\n",
+        (("loop", False, ("fallthrough", "return", "raise"), ()),)),
+    "handler_terminal_arm_work_after": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                return g()\n"
+        "            except ValueError:\n"
+        "                raise TypeError()\n        h(x)\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "return", "raise"), ()),)),
+    # The handler/cleanup break copy merged with the tail is the
+    # merge, not a handler return: on the SETUP layout the match
+    # branches straight to it, and claiming it added a return exit
+    # the source does not have (with/try-else arm, 3.10). A handler
+    # return's pops sit on the return's line and stay claimed.
+    "with_arm_break_else": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            with m():\n                g()\n"
+        "            break\n    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "try_else_arm_break_else": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                g()\n"
+        "            except ValueError:\n                h()\n"
+        "            else:\n                q()\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "handler_work_break_else": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            g(x)\n        except ValueError:\n"
+        "            h()\n            break\n"
+        "    else:\n        return 1\n    return 2\n",
+        (("loop", True, ("fallthrough", "break"), ()),)),
+    "arm_handler_return_break_else": (
+        "def f(xs):\n    for x in xs:\n        if x:\n"
+        "            try:\n                g()\n"
+        "            except ValueError:\n                h()\n"
+        "                return 1\n            break\n"
+        "    else:\n        return 2\n    return 3\n",
+        (("loop", True, ("fallthrough", "break", "return"), ()),)),
     "no_loop": (
         "def f(a):\n    if a:\n        return 1\n    return 2\n",
         ()),
@@ -935,6 +1055,58 @@ class TestLoopRegionIdentity(unittest.TestCase):
                 problems = validate_loop_regions(graph, broken)
                 self.assertTrue(any(problem in item for item in problems),
                                 problems)
+
+    def test_validate_rejects_forward_edge_as_back_edge(self):
+        # A forward edge whose endpoints both sit in the body is body
+        # flow, not a back edge; the rotated closing edge it must not
+        # be confused with is a genuine back edge to the body entry.
+        graph, tree = _tree(_SIGNATURES["for_break_continue_else"][0])
+        loop = tree.loops[0]
+        forward = next(
+            edge for edge in graph.edges
+            if not edge.is_back and not edge.is_exit
+            and edge.source_block in loop.body_blocks
+            and edge.target_block in loop.body_blocks)
+        broken = RegionTree(
+            (dataclasses.replace(loop, back_edges=(forward,)),),
+            tree.roots)
+        problems = validate_loop_regions(graph, broken)
+        self.assertTrue(
+            any("back-edge is not a back edge" in item
+                for item in problems), problems)
+
+    def test_guarded_continue_through_finally_is_not_exponential(self):
+        # Sequential conditionals in a finally copy merge and
+        # re-branch; walking every predecessor path back to the
+        # guard-entered entry is exponential in their count (16 of
+        # them took ~200k evaluations), so each block's predecessor
+        # subgraph is evaluated once and the visit count stays
+        # linear in the graph size.
+        from pycrefine.analysis import loop_continue
+        count = 16
+        source = ("def f(xs, " + ", ".join(f"y{i}" for i in range(count))
+                  + "):\n    for x in xs:\n        try:\n"
+                  "            if x:\n                continue\n"
+                  "        finally:\n"
+                  + "".join(f"            if y{i}:\n"
+                            f"                a{i}()\n"
+                            for i in range(count))
+                  + "    return 1\n")
+        original = loop_continue._through_entry
+        calls = []
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+
+        loop_continue._through_entry = counting
+        try:
+            graph, tree = _tree(source)
+        finally:
+            loop_continue._through_entry = original
+        self.assertEqual(semantic_signature(tree),
+                         (("loop", False, ("fallthrough", "continue"), ()),))
+        self.assertLessEqual(len(calls), 4 * len(graph.blocks))
 
     def test_else_pass_orelse_limit_is_documented_by_layout(self):
         # else: pass with a break: on 3.9 the clause optimises away

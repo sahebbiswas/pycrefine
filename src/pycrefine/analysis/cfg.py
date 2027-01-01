@@ -52,11 +52,14 @@ tail after the loop (the break statement sits between guard and
 tail), where a return arm starts on the line after its guard. A
 final break guard whose arm is only the break's ``NOP`` marker
 falling into that tail is named on the tail's line the same way.
-``guard_only_blocks`` name branch blocks whose instruction lines
-never go backwards: a guard/condition (with any loop-target store
-before it), where a rotated ``while``'s body-entry block holds body
-work before its duplicated condition, whose line goes back to the
-loop line. ``head_marker_blocks`` name blocks starting with a
+``guard_only_blocks`` name branch blocks whose operand lines never
+go backwards: a guard/condition (with any loop-target store before
+it), where a rotated ``while``'s body-entry block holds body work
+before its duplicated condition, whose operand line goes back to
+the loop line. The branch jump itself is not counted: a compound
+guard spelled over several lines (``if (c`` / ``and c):``) carries
+the statement's opening line on its jump, behind the second
+operand's line, and is still only a guard. ``head_marker_blocks`` name blocks starting with a
 statement marker (``NOP``/``SETUP_LOOP``) on an earlier line than the
 code after it: a ``while True`` head merged with its first guard,
 where a genuine condition block starts with the condition itself, so
@@ -244,8 +247,8 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # Branch targets starting at least two lines after their guard:
     # the tail after a break guard, not a return arm on the next line.
     threaded_tail_blocks: Tuple[int, ...] = ()
-    # Branch blocks whose lines never go backwards: a guard or
-    # condition, not body work plus a duplicated condition.
+    # Branch blocks whose operand lines never go backwards: a guard
+    # or condition, not body work plus a duplicated condition.
     guard_only_blocks: Tuple[int, ...] = ()
     # Blocks starting with a statement marker on an earlier line than
     # the code after it: a while-True head merged with its first
@@ -262,6 +265,11 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # Branch blocks holding a statement on an earlier line than the
     # branch: work merged before a guard, not a pure guard block.
     work_branch_blocks: Tuple[int, ...] = ()
+    # Blocks holding a pop run followed by code at least two lines
+    # later: a break pop merged with the post-loop tail (the
+    # loop-else clause sits between), as in a handler's break copy,
+    # where a handler return's pops sit on the return's own line.
+    break_copy_blocks: Tuple[int, ...] = ()
 
     @property
     def intervals(self) -> Tuple[ProtectedInterval, ...]:
@@ -330,7 +338,8 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
                  f"{identities(self.same_line_branch_blocks)} "
                  f"later_line_jump_stubs="
                  f"{identities(self.later_line_jump_stub_blocks)} "
-                 f"work_branches={identities(self.work_branch_blocks)}"]
+                 f"work_branches={identities(self.work_branch_blocks)} "
+                 f"break_copies={identities(self.break_copy_blocks)}"]
         lines.extend(_dump_block(block) for block in self.blocks)
         lines.extend(_dump_edge(edge) for edge in self.edges)
         lines.extend(_dump_interval(interval) for interval in self.intervals)
@@ -555,8 +564,36 @@ def _mid_block_break_pop(effective: List[Tuple[str, Optional[int]]]) -> bool:
     return False
 
 
+def _break_copy(effective: List[Tuple[str, Optional[int]]]) -> bool:
+    """Whether a pop run is followed by code at least two lines later.
+
+    That gap is the loop-``else`` clause between a ``break`` and the
+    tail merged into its block, as in a handler's break copy; a
+    handler return's pops sit on the return's own line.
+    """
+    body = effective[1:] if effective and effective[0][0] in {"NOP", "RESUME"} \
+        else effective
+    index = 0
+    while index < len(body):
+        if body[index][0] not in _POP_OPS:
+            index += 1
+            continue
+        end = index
+        while end < len(body) and body[end][0] in _POP_OPS:
+            end += 1
+        tail = body[end:]
+        pop_line = body[end - 1][1]
+        gap = pop_line is not None and tail and tail[0][1] is not None \
+            and tail[0][1] >= pop_line + 2
+        if gap and tail[0][0] not in _STUB_TAIL_OPS \
+                and any(name != "POP_BLOCK" for name, _ in body[index:end]):
+            return True
+        index = end
+    return False
+
+
 def _stub_kind(block: Sequence[Tuple[AbstractSet[str], AbstractSet[Optional[int]]]]
-               ) -> Tuple[bool, bool, bool, bool, bool, bool, bool, bool]:
+               ) -> Tuple[bool, bool, bool, bool, bool, bool, bool, bool, bool]:
     """Whether a block is a cleanup stub / pop stub, from opnames and lines.
 
     ``block`` holds, per offset, every opname and start line seen there, so
@@ -569,13 +606,14 @@ def _stub_kind(block: Sequence[Tuple[AbstractSet[str], AbstractSet[Optional[int]
     for opnames, lines in block:
         named = opnames - _STUB_FILLER_OPS
         if len(named) > 1:
-            return False, False, False, False, False, False, False, False
+            return (False,) * 9
         if named:
             line = next(iter(lines)) if len(lines) == 1 else None
             effective.append((next(iter(named)), line))
     if not effective:
-        return False, False, False, False, False, False, False, False
+        return (False,) * 9
     names = [name for name, _ in effective]
+    break_copy = _break_copy(effective)
     cleanup = names[0] == "END_FOR" and all(
         name in _POP_OPS or name == "END_FOR" for name in names)
     jump_stub = names[-1] in _STUB_TAIL_OPS and all(
@@ -585,8 +623,13 @@ def _stub_kind(block: Sequence[Tuple[AbstractSet[str], AbstractSet[Optional[int]
         and effective[-1][1] is not None \
         and effective[-2][1] is not None \
         and effective[-1][1] > effective[-2][1]
+    # The branch jump carries the guard statement's opening line,
+    # which a multiline compound guard puts behind its later
+    # operands; only the operand lines name body work before a
+    # duplicated condition, whose operand line goes back.
     guard_lines = [line for name, line in effective
-                   if name != "NOP" and line is not None]
+                   if name != "NOP" and not name.startswith("POP_JUMP")
+                   and line is not None]
     guard_only = any(name.startswith("POP_JUMP") for name in names) \
         and guard_lines == sorted(guard_lines)
     # A while-True head marker merged with the first guard/work: the
@@ -627,16 +670,22 @@ def _stub_kind(block: Sequence[Tuple[AbstractSet[str], AbstractSet[Optional[int]
     if leading and (not tail
                     or (len(tail) == 1 and tail[0][0] in _STUB_TAIL_OPS)):
         return cleanup, True, jump_stub, False, explicit_jump, cleanup_jump, \
-            guard_only, head_marker
+            guard_only, head_marker, break_copy
     if leading and tail:
-        pop_line = body[0][1]
+        pop_line = body[pops - 1][1]
+        # The fourth flag names the ambiguous next-line tail: a
+        # try/else return pop sits on the ``else:`` line before its
+        # return. A tail at least two lines past the pop has the
+        # loop-``else`` clause between a ``break`` and its tail, so
+        # the pop is the break's however it is entered.
         threaded = pop_line is not None and tail[0][1] is not None \
-            and tail[0][1] > pop_line
-        if threaded:
-            return cleanup, True, jump_stub, True, explicit_jump, cleanup_jump, \
-            guard_only, head_marker
+            and tail[0][1] == pop_line + 1
+        if pop_line is not None and tail[0][1] is not None \
+                and tail[0][1] > pop_line:
+            return cleanup, True, jump_stub, threaded, explicit_jump, \
+                cleanup_jump, guard_only, head_marker, break_copy
     return cleanup, _mid_block_break_pop(effective), jump_stub, False, \
-        explicit_jump, cleanup_jump, guard_only, head_marker
+        explicit_jump, cleanup_jump, guard_only, head_marker, break_copy
 
 
 def _threaded_tails(blocks: Tuple[BasicBlock, ...],
@@ -844,6 +893,8 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
         block.identity for block, kind in zip(blocks, stub_kinds) if kind[6])
     head_marker_blocks = tuple(
         block.identity for block, kind in zip(blocks, stub_kinds) if kind[7])
+    break_copy_blocks = tuple(
+        block.identity for block, kind in zip(blocks, stub_kinds) if kind[8])
 
     threaded_tails = _threaded_tails(blocks, edges, opnames_at, lines_at)
     same_line_branches, later_line_jump_stubs, work_branches = \
@@ -853,7 +904,8 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
                             explicit_jump_blocks, cleanup_jump_blocks,
                             threaded_tails, guard_only_blocks,
                             head_marker_blocks, same_line_branches,
-                            later_line_jump_stubs, work_branches)
+                            later_line_jump_stubs, work_branches,
+                            break_copy_blocks)
 
 
 def build_cfg(instrs: Sequence[BytecodeInstruction],

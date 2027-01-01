@@ -241,7 +241,7 @@ class TestSyntheticShapes(_CfgAssertions):
                          "pop_stubs=- jump_stubs=- explicit_jumps=- "
                          "cleanup_jumps=- threaded_tails=- guard_only=- "
                          "head_markers=- same_line_branches=- "
-                         "later_line_jump_stubs=- work_branches=-")
+                         "later_line_jump_stubs=- work_branches=- break_copies=-")
         # Evidence recorded against no stream keeps its edges, blockless.
         recorded = cfg_from_evidence(
             [], CodeEvidence((), (EvidenceEdge(0, None, EdgeKind.EXIT,
@@ -369,7 +369,7 @@ class TestDeterminismAndPurity(_CfgAssertions):
             "cfg blocks=2 edges=4 entry=0 cleanup=- pop_stubs=- jump_stubs=- "
             "explicit_jumps=- cleanup_jumps=- threaded_tails=- guard_only=- "
             "head_markers=- same_line_branches=- later_line_jump_stubs=- "
-            "work_branches=-",
+            "work_branches=- break_copies=-",
             "block 0 offsets=0 reachable=yes predecessors=- successors=1",
             "block 1 offsets=2 reachable=yes predecessors=0 successors=-",
             "edge 0->1 kind=conditional polarity=false exit_kind=- interval=- "
@@ -629,6 +629,69 @@ class TestDeterminismAndPurity(_CfgAssertions):
         self.assertIn("later_line_jump_stubs=%d" % by_start[20], first)
         self.assertIn("work_branches=%d,%d" % (by_start[22], by_start[36]),
                       first)
+
+    def test_round9_line_signals_name_multiline_guard_and_pop_gap(self):
+        # PR #538 round 9: a multiline compound guard's second
+        # operand sits on a later line than the jump, which carries
+        # the statement's opening line, so guard-only reads operand
+        # lines and excludes the jump; body work before a duplicated
+        # condition still steps back to the condition's line and is
+        # not guard-only. A pop merged with code two or more lines
+        # later (a loop-else clause sits between break pop and tail)
+        # stays a pop stub however it is entered, where a pop whose
+        # tail is the next line (a try/else return) is excluded when
+        # fallthrough-entered.
+        def instr(offset, opname, line):
+            return BytecodeInstruction(0, opname, None, None, offset, line,
+                                       False)
+
+        instrs = [
+            instr(0, "LOAD_FAST", 3), instr(2, "POP_JUMP_IF_FALSE", 3),
+            instr(4, "LOAD_FAST", 4), instr(6, "POP_JUMP_IF_FALSE", 3),
+            instr(8, "RETURN_CONST", 5),
+            instr(10, "LOAD_CONST", 6), instr(12, "STORE_FAST", 6),
+            instr(14, "LOAD_FAST", 5), instr(16, "POP_JUMP_IF_FALSE", 6),
+            instr(18, "RETURN_CONST", 7), instr(20, "RETURN_CONST", 8),
+        ]
+        edges = [
+            EvidenceEdge(2, 10, EdgeKind.CONDITIONAL, polarity=False),
+            EvidenceEdge(2, 4, EdgeKind.NORMAL, polarity=True),
+            EvidenceEdge(6, 20, EdgeKind.CONDITIONAL, polarity=False),
+            EvidenceEdge(6, 8, EdgeKind.NORMAL, polarity=True),
+            EvidenceEdge(8, None, EdgeKind.EXIT, exit_kind=ExitKind.RETURN),
+            EvidenceEdge(16, 20, EdgeKind.CONDITIONAL, polarity=False),
+            EvidenceEdge(16, 18, EdgeKind.NORMAL, polarity=True),
+            EvidenceEdge(18, None, EdgeKind.EXIT, exit_kind=ExitKind.RETURN),
+            EvidenceEdge(20, None, EdgeKind.EXIT, exit_kind=ExitKind.RETURN),
+        ]
+        graph = cfg_from_evidence(instrs, CodeEvidence((), tuple(edges)))
+        by_start = {block.start_offset: block.identity
+                    for block in graph.blocks}
+        self.assertEqual(graph.guard_only_blocks,
+                         (by_start[0], by_start[4]))
+
+        instrs = [
+            instr(0, "LOAD_FAST", 2), instr(2, "POP_JUMP_IF_FALSE", 2),
+            instr(4, "POP_TOP", 3), instr(6, "LOAD_CONST", 6),
+            instr(8, "RETURN_VALUE", 6),
+            instr(10, "POP_TOP", 7), instr(12, "LOAD_CONST", 8),
+            instr(14, "RETURN_VALUE", 8),
+        ]
+        edges = [
+            EvidenceEdge(2, 4, EdgeKind.NORMAL, polarity=True),
+            EvidenceEdge(2, 8, EdgeKind.CONDITIONAL, polarity=False),
+            EvidenceEdge(8, None, EdgeKind.EXIT, exit_kind=ExitKind.RETURN),
+            EvidenceEdge(8, 10, EdgeKind.NORMAL),
+            EvidenceEdge(14, None, EdgeKind.EXIT, exit_kind=ExitKind.RETURN),
+        ]
+        graph = cfg_from_evidence(instrs, CodeEvidence((), tuple(edges)))
+        by_start = {block.start_offset: block.identity
+                    for block in graph.blocks}
+        self.assertEqual(graph.pop_stub_blocks, (by_start[4],))
+        # The same gap names the break copy: a handler return's pops
+        # sit on the return's line, a break copy's pop at least two
+        # lines before the tail merged into its block.
+        self.assertEqual(graph.break_copy_blocks, (by_start[4],))
 
     def test_duplicate_offsets_classify_stubs_order_independently(self):
         # A cache entry sharing the END_FOR offset must not change the
