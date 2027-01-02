@@ -13,9 +13,11 @@ from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph, _dominators
 from .evidence import EdgeKind, ExitKind
-from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
-from .loop_dag import (_DagContext, _fallthrough_equivalents, _join_block)
-from .loop_shape import (_LoopShape, _dead_break_stub, _inside_body_span,
+from .loop_continue import _LoopContext, _is_continue
+from .loop_dag import (_DagContext, _branch_line, _branch_targets,
+                       _fallthrough_equivalents, _join_block)
+from .loop_shape import (_LoopShape, _cleanup_copy_blocks,
+                         _dead_break_stub, _inside_body_span,
                          _reachable_from)
 
 
@@ -33,6 +35,24 @@ class LoopExit:
     source_block: int
     target_block: Optional[int]
     edge: BlockEdge
+
+
+@dataclass(frozen=True)
+class _EnclosingContext:
+    """What names an interval start enclosing rather than body code."""
+
+    condition: Set[int]
+    strict_dominators: Set[int]
+    at_header: bool
+
+
+def _enclosing_start(graph: ControlFlowGraph, header: int, start: int,
+                     interval_start: int,
+                     ctx: _EnclosingContext) -> bool:
+    """Whether an interval start is enclosing, not body, code."""
+    return start in ctx.condition or start in ctx.strict_dominators or (
+        ctx.at_header and start == header
+        and interval_start == graph.blocks[header].start_offset)
 
 
 def _claimed_handler_entries(
@@ -59,11 +79,19 @@ def _claimed_handler_entries(
     condition = set(shape.condition_blocks) | set(shape.duplicated_blocks) \
         if shape is not None else set()
     strict_dominators = dominators.get(header, set()) - {header}
+    # A ``try`` wrapping a shape-less ``while True`` starts its
+    # protected interval at the header instruction itself, which
+    # neither the condition set nor the strict dominators name; a
+    # ``try`` first inside the body starts later in (or after)
+    # the header block.
+    at_header = shape is None
     enclosing = set()
     for interval in graph.intervals:
         start = graph.block_at(interval.start)
-        if start is not None and (start.identity in condition
-                                  or start.identity in strict_dominators):
+        if start is not None and _enclosing_start(
+                graph, header, start.identity, interval.start,
+                _EnclosingContext(condition, strict_dominators,
+                                  at_header)):
             enclosing.add(interval.handler_target)
     entries = set()
     for interval in graph.intervals:
@@ -219,8 +247,10 @@ def _fallthrough_targets(graph: ControlFlowGraph, header: int,
 def _condition_join_exit(graph: ControlFlowGraph, target: int,
                          break_reachable: Set[int]) -> bool:
     """A condition arm's join stub into the merge the break reaches."""
-    return target in graph.jump_stub_blocks \
-        and _join_block(graph, target) \
+    return (target in graph.jump_stub_blocks
+            and _join_block(graph, target)
+            or target in graph.pop_stub_blocks) \
+        and len(graph.blocks[target].successors) == 1 \
         and graph.blocks[target].successors[0] in break_reachable
 
 
@@ -297,13 +327,35 @@ def _has_orelse(graph: ControlFlowGraph, header: int,
 
 
 def _fallthrough_source(ctx: _LoopContext, edge: BlockEdge) -> bool:
-    """Whether ``edge`` comes from the condition, not a body guard."""
+    """Whether ``edge`` comes from the condition, not a body guard.
+
+    Branching body work on a multiline condition's closing
+    line is absorbed with the first duplicated block as the
+    shape's condition DAG, leaving the last duplicated block
+    as its body entry: that block branches on a condition
+    line, where a break guard in the body branches after the
+    condition span (a guard cannot share the closing line --
+    the suite there is simple statements only), and it is no
+    same-line branch block, its predecessor branching on the
+    condition's first line. Condition-line membership is the
+    witness, not same-line branching.
+    """
     shape = ctx.shape
-    return edge.source_block == ctx.header \
-        or edge.source_block in ctx.graph.same_line_branch_blocks \
-        or (shape is not None and edge.source_block
-            in shape.condition_blocks + shape.duplicated_blocks) \
-        or (shape is None and not edge.is_back)
+    if edge.source_block == ctx.header \
+            or edge.source_block in ctx.graph.same_line_branch_blocks \
+            or (shape is None and not edge.is_back):
+        return True
+    if shape is None or edge.source_block is None:
+        return False
+    if edge.source_block in shape.condition_blocks \
+            + shape.duplicated_blocks:
+        return True
+    condition_lines = {line for block in shape.condition_blocks
+                       + shape.duplicated_blocks
+                       if (line := _branch_line(ctx.graph, block))
+                       is not None}
+    return _branch_line(ctx.graph, edge.source_block) \
+        in condition_lines
 
 
 def _classify_edge(ctx: _LoopContext, edge: BlockEdge,
@@ -349,6 +401,87 @@ def _closing_back_edge(back_edges: Sequence[BlockEdge]) -> Optional[BlockEdge]:
     return max(back_edges, key=lambda edge: edge.source_offset)
 
 
+def _dead_bare_continue(ctx: _LoopContext,
+                        closing: Optional[BlockEdge],
+                        child_blocks: AbstractSet[int],
+                        handler_entries: AbstractSet[int]) -> bool:
+    """Whether a dead stub names a bare continue after a child.
+
+    On the SETUP layout a bare ``continue`` after a child loop
+    (bare, or last in a try/with/finally wrapper) threads into
+    the child's exit landing: the landing block itself jumps
+    back, and the continue's own jump stub -- or the work after
+    it -- is left dead after the handler, on a line later than
+    every reachable body block's branch/jump line. The same
+    landing closing the iteration leaves only the handler's
+    dead copy, on the handler/cleanup line itself. Dead code
+    after a terminal arm is separated by the body shape: here
+    nothing but setup before the child sits outside the child
+    and its handler, and handler flow itself jumps back where
+    a handler is present (a handler returning, with dead work
+    after it, does not).
+    """
+    graph, header, body = ctx.graph, ctx.header, ctx.body
+    if closing is None or closing.source_block is None \
+            or closing.source_block not in child_blocks \
+            or not child_blocks \
+            or graph.blocks[closing.source_block].successors != (header,):
+        return False  # the landing block itself jumps back; a guard
+        # or inner header branching back is closing flow, and the
+        # dead stub after it names its break/return arm
+    closing_source = closing.source_block
+    # A handler copy of the continue jumps on the continue line
+    # itself; it is not reachable body code naming a later line.
+    lines = [line for identity in body
+             if graph.blocks[identity].reachable
+             and not ((identity in ctx.copy_blocks
+                       or identity in graph.explicit_jump_blocks)
+                      and any(entry in ctx.dominators.get(identity, ())
+                              for entry in handler_entries))
+             for line in (graph.branch_lines[identity]
+                          if identity < len(graph.branch_lines) else None,
+                          graph.jump_lines[identity]
+                          if identity < len(graph.jump_lines) else None)
+             if line is not None]
+    if not lines:
+        return False
+    dead = []
+    for block in graph.blocks:
+        jump_line = graph.jump_lines[block.identity] \
+            if block.identity < len(graph.jump_lines) else None
+        if not block.reachable and block.successors == (header,) \
+                and jump_line is not None and jump_line > max(lines) \
+                and block.start_offset \
+                > graph.blocks[closing_source].start_offset:
+            dead.append(block)
+    if not dead:
+        return False
+    first_child = min(graph.blocks[identity].start_offset
+                      for identity in child_blocks)
+    for identity in body:
+        if identity == header or identity in child_blocks \
+                or not graph.blocks[identity].reachable:
+            continue
+        if any(entry in ctx.dominators.get(identity, ())
+               for entry in handler_entries):
+            continue
+        if graph.blocks[identity].start_offset > first_child:
+            return False  # outer code after the child: its dead
+            # code is not a bare continue's stub
+    # A finally handler entry is its cleanup copy, branching
+    # nowhere and jumping to the reraise, not back; an except/
+    # with handler branches, and its flow jumps back where the
+    # wrapper falls through to the continue.
+    if any(_branch_targets(graph, entry)
+           for entry in handler_entries & body):
+        return any(graph.blocks[identity].reachable
+                   and header in graph.blocks[identity].successors
+                   and any(entry in ctx.dominators.get(identity, ())
+                           for entry in handler_entries)
+                   for identity in body)
+    return True
+
+
 def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
                     child_blocks: AbstractSet[int] = frozenset()
                     ) -> Tuple[LoopExit, ...]:
@@ -367,12 +500,29 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
         [edge for edge in back_edges if not in_handler(edge.source_block)])
     ctx = _LoopContext(graph, header, body, shape, dominators,
                        _cleanup_copy_blocks(graph, body, shape),
-                       handler_entries, ctx.copy_entries)
+                       handler_entries, ctx.copy_entries, child_blocks)
     for edge in back_edges:
         if in_handler(edge.source_block):
             continue  # handler fallthrough jump back, not a continue statement
         if edge.source_block in child_blocks \
-                and edge.kind is not EdgeKind.CONDITIONAL:
+                and edge.kind is not EdgeKind.CONDITIONAL \
+                and not (edge.source_block
+                         in graph.later_line_jump_stub_blocks
+                         and any(predecessor in child_blocks
+                                 and (predecessor
+                                      in graph.jump_stub_blocks
+                                      or predecessor
+                                      in graph.pop_stub_blocks)
+                                 for predecessor in graph.blocks[
+                                     edge.source_block].predecessors)
+                         and any(not _branch_targets(graph, predecessor)
+                                 and predecessor
+                                 not in graph.jump_stub_blocks
+                                 and predecessor
+                                 not in graph.pop_stub_blocks
+                                 for predecessor in graph.blocks[
+                                     edge.source_block].predecessors
+                                 if graph.blocks[predecessor].reachable)):
             continue  # a child loop's exit flow closing this iteration:
             # its break/fallthrough stub jumping to this header binds
             # the child, however guard-like its witness reads here.
@@ -383,6 +533,12 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
             # fallthrough carries neither and reads closing.
         if edge.source_block is not None and _is_continue(ctx, edge, closing):
             exits.append(LoopExit(ExitKind.CONTINUE, edge.source_block, header, edge))
+    if closing is not None and closing.source_block is not None \
+            and not any(exit_.kind is ExitKind.CONTINUE for exit_ in exits) \
+            and _dead_bare_continue(ctx, closing, child_blocks,
+                                    handler_entries):
+        exits.append(LoopExit(ExitKind.CONTINUE, closing.source_block,
+                              header, closing))
 
     # A compound/duplicated condition exits through several stubs to
     # the same merge (an outer header, or a tail one arm names
@@ -409,3 +565,48 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
     exits.sort(key=lambda exit_: (exit_.kind.value, exit_.source_block,
                                   -1 if exit_.target_block is None else exit_.target_block))
     return tuple(exits)
+
+
+def _enclosing_inner_headers(ctx: _LoopContext,
+                             headers: AbstractSet[int]) -> Set[int]:
+    """Shape-less inner headers inside an enclosing try/with.
+
+    Such an inner loop in this body never reaches this loop's
+    back-edge source (it exits only through the handler, or not
+    at all), and no terminal/break arm pattern names it: its
+    header is body code by domination and unconditional entry
+    from body code inside the wrapper interval (the try/with
+    entry block), where a following sequential loop's header,
+    though dominated by this condition header, is entered from
+    its fallthrough, a break guard's branch or a handler break
+    pop, and sits outside the wrapper interval.
+    """
+    graph, header, body, shape = ctx.graph, ctx.header, ctx.body, \
+        ctx.shape
+    return {edge.target_block
+            for edge in graph.edges
+            if edge.source_block is not None
+            and edge.target_block is not None
+            and edge.source_block in body
+            and edge.target_block in headers
+            and edge.target_block != header
+            and edge.target_block not in body
+            and edge.kind is EdgeKind.NORMAL
+            and edge.polarity is None
+            and edge.source_block != header
+            and (shape is None or edge.source_block not in
+                 shape.condition_blocks + shape.duplicated_blocks)
+            and any(
+                interval.start
+                <= graph.blocks[edge.target_block].start_offset
+                < interval.end
+                and (graph.blocks[edge.source_block].start_offset
+                     == interval.start
+                     or (edge.source_block
+                         not in graph.pop_stub_blocks
+                         + graph.jump_stub_blocks
+                         and interval.start
+                         <= graph.blocks[edge.source_block]
+                         .start_offset))
+                for interval in graph.intervals)
+            and header in ctx.dominators.get(edge.target_block, ())}

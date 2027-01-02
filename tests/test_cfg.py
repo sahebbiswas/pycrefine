@@ -243,7 +243,8 @@ class TestSyntheticShapes(_CfgAssertions):
                          "pop_stubs=- jump_stubs=- explicit_jumps=- "
                          "cleanup_jumps=- threaded_tails=- guard_only=- "
                          "head_markers=- same_line_branches=- "
-                         "later_line_jump_stubs=- work_branches=- break_copies=-")
+                         "later_line_jump_stubs=- work_branches=- break_copies=- "
+                         "branch_lines=- jump_lines=- for_iter=- max_block_lines=-")
         # Evidence recorded against no stream keeps its edges, blockless.
         recorded = cfg_from_evidence(
             [], CodeEvidence((), (EvidenceEdge(0, None, EdgeKind.EXIT,
@@ -371,7 +372,7 @@ class TestDeterminismAndPurity(_CfgAssertions):
             "cfg blocks=2 edges=4 entry=0 cleanup=- pop_stubs=- jump_stubs=- "
             "explicit_jumps=- cleanup_jumps=- threaded_tails=- guard_only=- "
             "head_markers=- same_line_branches=- later_line_jump_stubs=- "
-            "work_branches=- break_copies=-",
+            "work_branches=- break_copies=- branch_lines=-,- jump_lines=-,- for_iter=- max_block_lines=-,-",
             "block 0 offsets=0 reachable=yes predecessors=- successors=1",
             "block 1 offsets=2 reachable=yes predecessors=0 successors=-",
             "edge 0->1 kind=conditional polarity=false exit_kind=- interval=- "
@@ -645,6 +646,22 @@ class TestDeterminismAndPurity(_CfgAssertions):
         self.assertEqual(graph.later_line_jump_stub_blocks, (by_start[20],))
         self.assertEqual(graph.work_branch_blocks,
                          (by_start[22], by_start[36]))
+        # Branch lines by identity: the compound chain branches on
+        # line 3, the guards after it on their own lines.
+        self.assertEqual(graph.branch_lines[by_start[0]], 3)
+        self.assertEqual(graph.branch_lines[by_start[4]], 3)
+        self.assertEqual(graph.branch_lines[by_start[16]], 7)
+        self.assertEqual(graph.branch_lines[by_start[22]], 10)
+        self.assertEqual(graph.branch_lines[by_start[36]], 14)
+        self.assertIsNone(graph.branch_lines[by_start[8]])
+        # Jump lines and latest block lines by identity: the
+        # explicit stub jumps on line 8, later than its guard's
+        # block; the work-before-guard block's latest line is
+        # its branch line. No FOR_ITER here.
+        self.assertEqual(graph.jump_lines[by_start[20]], 8)
+        self.assertEqual(graph.max_block_lines[by_start[16]], 7)
+        self.assertEqual(graph.max_block_lines[by_start[22]], 10)
+        self.assertEqual(graph.for_iter_blocks, ())
         first = graph.dump().splitlines()[0]
         self.assertIn("same_line_branches=%d" % by_start[4], first)
         self.assertIn("later_line_jump_stubs=%d" % by_start[20], first)

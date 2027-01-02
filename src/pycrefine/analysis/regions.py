@@ -46,7 +46,9 @@ remaining body where a genuine fallthrough sits after it, a duplicated
 condition is entered from a preheader condition, and an else-arm ``break``
 threaded to the tail is named by the ``while True`` head marker or the dead
 jump stub threading leaves, a compound chain's later blocks branching on its
-first block's line where a guard after a genuine condition branches later; a
+span of lines where a guard after a genuine condition branches after that
+span, a multiline condition's identity being the branch-line set its initial
+and duplicated blocks share; a
 later break guard reaches the same tail from after the dead stub, where a
 genuine condition's else-break guard sits before it, and a final break
 guard's ``NOP``-only arm falling into the tail is not a return arm. A
@@ -119,6 +121,19 @@ closes, and an inner ``else`` clause holding that cleanup copy
 is the inner body -- work before the copy on the ``try`` line
 itself leaving only one marker line, that clause is named by the
 inner ``break`` reaching the remaining work its jump back skips.
+A bare ``continue`` after a child loop, bare or last in a
+try/with/finally wrapper, is outer code the same way: its stub
+jumps on the continue's own later line from the child's exit
+landing chain (merged into the finally cleanup block, or left
+as the dead stub SETUP threading leaves), where that landing
+closing the iteration jumps on a loop/cleanup line and an else
+clause's branch work merging into the closing stub jumps on
+that work's line. A ``for`` loop whose body is a finally
+wrapper around an inner loop that never exits normally has no
+reachable back-edge at all; its ``FOR_ITER`` header and the
+interval separating it from the inner header still name it,
+where a plain nested ``while True`` and a ``while``/``while
+True`` outer have no such separator.
 An inner
 ``while`` continue guard under a ``while``/``while True`` outer jumps
 to the condition block the outer header shares -- the first block of
@@ -146,7 +161,36 @@ exit, the post-loop tail outside -- where a following loop a break guard
 threads straight to sits after the closing jump and fallthrough seed the
 arm entry precedes. Handler discovery repeats as the body expands, so a
 terminal or break arm holding a ``try`` claims its handler once the arm is body code, with the
-handler's break copy merged into the tail pruned back out as the merge. What remains
+handler's break copy merged into the tail pruned back out as the merge. A
+guarded nonterminating inner loop is enclosing body code the same way, with
+no merge to reach. A ``try`` wrapping a shape-less ``while True`` starts its
+interval at the header instruction, so its handler is enclosing code, never
+the loop's. A chained comparison's leftover-operand pop -- to the tail, to
+its own tail copy, into the next condition block of an ``and``/``or``
+condition, or into the body entry on the negated arm (``while not
+(0 < x < 5)``, a longer chain sharing one pop stub between arms) --
+names the same merge as the arm branching straight there, and a
+tail-less compound, chained or ternary ``while`` folds on the
+duplicated return copies every arm threads to, the first duplicated
+block in the body entry or behind a continue guard included, where
+an inner loop's return/raise arm before the remaining body is
+never that merge and never folds the inner header away. Condition
+flow is branch and join blocks alone, and never crosses into a
+wrapper interval the header sits outside: ordinary body work (a
+``with`` setup into its guarded body, a ternary or boolop
+assignment joining inside a ``try``/``with``) is not absorbed into
+a condition DAG, leaving the wrapper handler in the body, and the
+ternary join work after that wrapper is closing flow, not a
+``continue`` its cleanup copy label would name. A shape-less inner
+loop inside an enclosing ``try``/``with`` in an outer body, exiting
+only through the handler or not at all, is that body's child by
+domination and unconditional entry inside the wrapper interval,
+where a following sequential loop is entered from a fallthrough,
+break guard or handler break pop outside it. A call-valued ``else`` return/raise arm beside a
+separate fallthrough tail is body code, however long its block, where the
+break marker before a threaded tail copy names the break. An OR-pattern's
+success stubs into its shared terminal arm, and its paired pop-and-raise
+copies, are arm-entry flow, not breaks. What remains
 indistinguishable: a bare ``continue`` as the body's last statement (body-end flow on every
 layout), a guarded one as the last statement (body-end in a ``for`` loop and on non-rotated
 layouts, a continue on rotated layouts), a ``continue`` on its guard's line with only an exit
@@ -196,7 +240,8 @@ inner loop last, the merged tree is one the validator itself
 flags. A nested ``while True`` with no ``break`` (plain, ``continue`` or
 ``return`` inner body, in any position, on every layout: the outer
 iteration never repeats, so only the inner loop carries a
-back-edge), a nested ``while True`` whose inner ``break`` sits
+back-edge; a finally wrapper under a ``for`` outer excepted,
+named by its ``FOR_ITER`` header above), a nested ``while True`` whose inner ``break`` sits
 beside a ``continue`` with no statement before the inner loop on
 3.10-3.13, a triple-nested ``while True`` break, a ``while True``
 sequential ``while`` then ``for`` on 3.9, and a nested rotated
@@ -227,7 +272,8 @@ outer keeps it only for a bare ``continue`` on 3.10-3.12, work
 before it on 3.10, and a guard on 3.10-3.13. A branching
 clause on an inner loop with no ``break`` exit reads the other way,
 as the guard-after-a-child ``continue`` its CFG also spells.
-Shapes with no reachable back-edge recover no loop (#541): an outer loop
+Shapes with no reachable back-edge recover no loop (#541), the
+``for``/finally shape above excepted: an outer loop
 whose inner loop's ``else`` breaks out of it vanishes, only the inner loop
 recovering. Identity is claimed only for shapes tests assert on every layout.
 
@@ -245,17 +291,23 @@ from typing import (AbstractSet, Dict, Iterator, List, Optional, Sequence,
 from .cfg import (BlockEdge, ControlFlowGraph, _can_reach_header, _dominators,
                   _reraise_only)
 from .evidence import EdgeKind, ExitKind
-from .loop_arm import (_break_arm_entry, _break_arm_region, _handler_break_copy,
-                       _sequential_break_copy, _terminal_region, _terminal_skip)
+from .loop_arm import (_SkipContext, _break_arm_entry, _break_arm_region,
+                       _handler_break_copy, _pattern_terminal_region,
+                       _sequential_break_copy, _terminal_region,
+                       _terminal_skip)
 from .loop_child import (_HeaderEdges, _child_exit_blocks,
                          _share_inner_continue_edges)
-from .loop_continue import _LoopContext, _copy_entries
-from .loop_exits import (LoopExit, _claimed_handler_entries, _classify_exits,
+from .loop_continue import _LoopContext
+from .loop_exits import (LoopExit, _claimed_handler_entries,
+                         _classify_exits, _enclosing_inner_headers,
                          _fallthrough_targets, _has_orelse)
-from .loop_dag import _DagContext, _branch_targets, _duplicated_equivalents
-from .loop_shape import (_LoopShape, _condition_dag, _condition_shape,
-                         _duplicated_dag, _duplicated_shape,
-                         _guard_header_fold, _natural_core, _reachable_from)
+from .loop_dag import _DagContext, _branch_targets
+from .loop_merge import (_merge_rotated_headers,
+                         _synthesized_body, _synthesized_for_headers)
+from .loop_shape import (_LoopShape, _attach_duplicated,
+                         _condition_shape, _copy_entries,
+                         _duplicated_shape, _natural_core,
+                         _reachable_from)
 
 __all__ = ["LoopExit", "LoopRegion", "RegionTree", "recover_loop_regions",
            "semantic_signature", "validate_loop_regions"]
@@ -422,9 +474,9 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
     return seeds
 
 
-def _natural_body(graph: ControlFlowGraph, header: int,
-                  back_sources: Sequence[int], dominators: Dict[int, Set[int]],
-                  shape: Optional[_LoopShape] = None) -> Set[int]:
+def _natural_body(ctx: _LoopContext,
+                  back_sources: Sequence[int],
+                  headers: AbstractSet[int] = frozenset()) -> Set[int]:
     """The loop body: natural loop, handler code and guarded arms.
 
     Reverse reachability from the back-edge sources gives the natural loop,
@@ -437,6 +489,8 @@ def _natural_body(graph: ControlFlowGraph, header: int,
     arm holding a ``try`` claims its handler only once the arm is
     body code, and that handler's own arms then expand the same way.
     """
+    graph, header = ctx.graph, ctx.header
+    dominators, shape = ctx.dominators, ctx.shape
     body = _natural_core(graph, header, back_sources)
     barriers = dominators.get(header, set()) - {header}
     interval_starts = {interval.start for interval in graph.intervals}
@@ -445,11 +499,14 @@ def _natural_body(graph: ControlFlowGraph, header: int,
     while True:
         handler_blocks = _handler_blocks(graph, header, body, dominators,
                                          shape)
+        inner_headers = _enclosing_inner_headers(
+            replace(ctx, body=body), headers)
+        body.update(inner_headers)
         seeds = _merge_seeds(
             _LoopContext(graph, header, body, shape, dominators),
             handler_blocks)
         post_loop = _reachable_from(graph, header, seeds, barriers)
-        added = handler_blocks - post_loop - body
+        added = (handler_blocks - post_loop - body) | inner_headers
         body.update(added)
         # Terminal branches: a guarded return/raise arm, from the
         # header block or any body/handler block, spanning as many
@@ -471,8 +528,20 @@ def _natural_body(graph: ControlFlowGraph, header: int,
                 # tail is forbidden either way, which is what stops
                 # body flow into the merge reading as a terminal
                 # branch.
-                if _terminal_skip(graph, edge, arm_added,
-                                  interval_starts, back_sources):
+                region = _pattern_terminal_region(
+                    graph, edge,
+                    (body - terminal_added - arm_added) | post_loop
+                    | barriers | {header}, post_loop) \
+                    if edge.target_block not in body else None
+                if region is not None:
+                    added.update(region - body)
+                    terminal_added.update(region)
+                    body.update(region)
+                    changed = True
+                    continue
+                if _terminal_skip(graph, edge, _SkipContext(
+                        arm_added, interval_starts, back_sources,
+                        post_loop)):
                     continue
                 if edge.kind not in (EdgeKind.NORMAL,
                                      EdgeKind.CONDITIONAL) \
@@ -524,83 +593,6 @@ def _natural_body(graph: ControlFlowGraph, header: int,
             return body
 
 
-def _merge_rotated_headers(
-        graph: ControlFlowGraph, by_header: Dict[int, List[BlockEdge]],
-        dominators: Dict[int, Set[int]]) -> Dict[int, _LoopShape]:
-    """Fold a rotated ``while``'s two headers into one loop, in place.
-
-    On rotated layouts the condition is duplicated at the body end and the
-    closing jump goes to the body entry, while a ``continue`` jumps to the
-    condition block: two back-edge targets, one loop. The pair is
-    recognised by the two DAGs -- the condition DAG from the header to the
-    body entry and fallthrough, and the duplicated DAG at the body end
-    jumping back to the body entry -- with every back-edge to the body
-    entry coming from the duplicated DAG. A genuine inner loop header
-    fails that last test: its closing and continue back-edges come from
-    inner body code. The body entry may itself be a guard block, a try
-    entry or an inner condition block; only the DAGs matter. Innermost
-    pairs fold first, so nested rotated loops keep the inner loop's
-    identity and the outer loop then reads its own duplicated closing
-    flow through the inner condition block (see recover_loop_regions).
-    Without a continue to the condition block there is only the body
-    entry header and nothing to fold. Returns the folded loops' shapes.
-
-    A ``while True`` whose first statement is a continue guard splits
-    the same way on some layouts: a pass-through header block, the
-    guard as a second header targeted by the closing jump, and the
-    continue jumping to the pass-through header. That pair folds too,
-    with no shape: the guard's arm (a stub, work then continue, or a
-    cleanup copy) sits before the remaining body and jumps straight
-    back to the pass-through header, where a genuine inner condition
-    header's fallthrough stub sits after its body.
-    """
-    shapes: Dict[int, _LoopShape] = {}
-    while True:
-        guard_fold = _guard_header_fold(graph, by_header, dominators)
-        if guard_fold is not None:
-            header, guard = guard_fold
-            by_header[header].extend(by_header.pop(guard))
-            shapes.pop(guard, None)
-            continue
-        candidates = []
-        for header in by_header:
-            for body_entry in by_header:
-                if body_entry == header:
-                    continue
-                core = _natural_core(
-                    graph, header,
-                    [edge.source_block for edge in by_header[header]
-                     if edge.source_block is not None]) | _natural_core(
-                    graph, body_entry,
-                    [edge.source_block for edge in by_header[body_entry]
-                     if edge.source_block is not None])
-                ctx = _DagContext(graph, dominators, set(by_header), core)
-                dag = _condition_dag(ctx, header, body_entry)
-                if dag is None:
-                    continue
-                blocks, fallthrough = dag
-                equivalents = _duplicated_equivalents(
-                    ctx, body_entry, fallthrough, by_header[body_entry])
-                duplicated = _duplicated_dag(
-                    replace(ctx, equivalents=equivalents), body_entry,
-                    fallthrough, by_header[body_entry], True)
-                if duplicated is None:
-                    continue
-                dup_blocks, dup_stubs, _used = duplicated
-                shape = _LoopShape(
-                    tuple(sorted(blocks)), body_entry, fallthrough,
-                    tuple(sorted(dup_blocks)), tuple(sorted(dup_stubs)),
-                    tuple(sorted(equivalents)))
-                candidates.append((graph.blocks[header].start_offset,
-                                   header, body_entry, shape))
-        if not candidates:
-            return shapes
-        _offset, header, body_entry, shape = max(candidates)
-        by_header[header].extend(by_header.pop(body_entry))
-        shapes[header] = shape
-        shapes.pop(body_entry, None)
-
-
 def _loop_headers_and_shapes(graph: ControlFlowGraph,
                              dominators: Dict[int, Set[int]]
                              ) -> Tuple[List[int], Dict[int, List[BlockEdge]],
@@ -643,34 +635,8 @@ def _loop_headers_and_shapes(graph: ControlFlowGraph,
         ctx = _DagContext(graph, dominators, set(by_header), core)
         shape = _condition_shape(ctx, header)
         if shape is not None:
-            # A rotated outer loop whose body entry is an inner loop's
-            # condition block keeps its duplicated closing flow: those
-            # back-edges target the body entry, which is also the inner
-            # header, so they are assigned to both loops.
-            entry_core = _natural_core(
-                graph, shape.body_entry,
-                [edge.source_block
-                 for edge in by_target.get(shape.body_entry, [])
-                 if edge.source_block is not None])
-            dup_ctx = _DagContext(graph, dominators, set(by_header),
-                                  core | entry_core)
-            equivalents = set(shape.fallthrough_equivalents) | \
-                _duplicated_equivalents(
-                    dup_ctx, shape.body_entry, shape.fallthrough_block,
-                    by_target.get(shape.body_entry, []))
-            duplicated = _duplicated_dag(
-                replace(dup_ctx, equivalents=equivalents), shape.body_entry,
-                shape.fallthrough_block,
-                by_target.get(shape.body_entry, []), False)
-            if duplicated is not None:
-                dup_blocks, dup_stubs, used = duplicated
-                shape = _LoopShape(
-                    shape.condition_blocks, shape.body_entry,
-                    shape.fallthrough_block, tuple(sorted(dup_blocks)),
-                    tuple(sorted(dup_stubs)), tuple(sorted(equivalents)))
-                by_header[header].extend(
-                    edge for edge in used if edge not in by_header[header])
-            shapes[header] = shape
+            shapes[header] = _attach_duplicated(
+                ctx, header, shape, by_header, by_target)
             continue
         shape = _duplicated_shape(ctx, header, by_header[header])
         if shape is not None:
@@ -678,6 +644,10 @@ def _loop_headers_and_shapes(graph: ControlFlowGraph,
     _share_inner_continue_edges(
         graph, headers,
         _HeaderEdges(by_header, by_target, shapes, dominators))
+    for header in _synthesized_for_headers(graph, by_header, dominators):
+        by_header[header] = []
+        headers.append(header)
+    headers.sort(key=lambda header: graph.blocks[header].start_offset)
     return headers, by_header, shapes
 
 
@@ -689,9 +659,11 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
     dominators = _dominators(graph)
     headers, by_header, shapes = _loop_headers_and_shapes(graph, dominators)
     bodies = {header: _natural_body(
-        graph, header,
+        _LoopContext(graph, header, set(), shapes.get(header),
+                     dominators),
         [edge.source_block for edge in by_header[header]
-         if edge.source_block is not None], dominators, shapes.get(header))
+         if edge.source_block is not None], set(headers))
+        if by_header[header] else _synthesized_body(graph, header, dominators)
         for header in headers}
     identity_of = {header: identity for identity, header in enumerate(headers)}
 

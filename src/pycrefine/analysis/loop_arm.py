@@ -64,7 +64,8 @@ def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
 
 
 def _terminal_region(graph: ControlFlowGraph, target: int,
-                     forbidden: Set[int]) -> Optional[Set[int]]:
+                     forbidden: Set[int],
+                     allow_pop_entry: bool = False) -> Optional[Set[int]]:
     """The return/raise branch region at ``target``, or ``None``.
 
     A branch out of the body whose every path leaves the code object --
@@ -102,7 +103,9 @@ def _terminal_region(graph: ControlFlowGraph, target: int,
             return None  # a leaf that only re-raises is a handler wrapper
     if not exits or _cleanup_jump_out(graph, region):
         return None
-    if any(identity in graph.pop_stub_blocks for identity in region):
+    if any(identity in graph.pop_stub_blocks
+           and not (allow_pop_entry and identity == target)
+           for identity in region):
         # Branching work before a break duplicates the threaded tail
         # into each arm (or joins at the pop): the pop stub inside
         # the region is the break's iterator pop beside the tail,
@@ -110,6 +113,84 @@ def _terminal_region(graph: ControlFlowGraph, target: int,
         # line and is not a pop stub.
         return None
     return region
+
+
+def _pattern_pop_copies(graph: ControlFlowGraph, target: int) -> bool:
+    """Whether another alternative holds a paired pop-and-exit copy."""
+    kinds = {item.exit_kind for item in graph.outgoing_edges(target)
+             if item.is_exit}
+    return any(identity != target
+               and not graph.blocks[identity].successors
+               and kinds & {item.exit_kind
+                            for item in graph.outgoing_edges(identity)
+                            if item.is_exit}
+               and any(pred in graph.same_line_branch_blocks
+                       or any(other in graph.same_line_branch_blocks
+                              for other in (
+                                  item.target_block
+                                  for item in graph.outgoing_edges(pred)
+                                  if item.polarity is not None))
+                       for pred in graph.blocks[identity].predecessors)
+               for identity in graph.pop_stub_blocks)
+
+
+def _pattern_shared_arm(graph: ControlFlowGraph, target: int,
+                        forbidden: Set[int],
+                        post_loop: Set[int]) -> Optional[Set[int]]:
+    """The shared terminal arm behind an OR-pattern success stub."""
+    arm = graph.blocks[target].successors[0]
+    predecessors = graph.blocks[arm].predecessors
+    if arm in post_loop or len(predecessors) < 2 or not all(
+            predecessor in graph.jump_stub_blocks
+            for predecessor in predecessors):
+        return None
+    region = _terminal_region(graph, arm, forbidden,
+                              allow_pop_entry=True)
+    return None if region is None else region | {target}
+
+
+def _pattern_terminal_region(graph: ControlFlowGraph, edge: BlockEdge,
+                             forbidden: Set[int],
+                             post_loop: Set[int]) -> Optional[Set[int]]:
+    """Terminal arm entered through OR-pattern success stubs, or ``None``.
+
+    ``case 1 | 2: return 2`` emits a forward jump stub from each
+    successful alternative to the shared arm, whose subject pop
+    merges into the arm block; on some layouts each alternative
+    instead holds its own pop-and-raise copy. The stubs are
+    arm-entry flow on the match line, not break stubs: the shared
+    arm is entered only through several such stubs, and the
+    copies come in pairs from the same-line pattern chain. A
+    break stub jumps on its own later line to the merge the
+    fallthrough seed reaches, and is neither.
+    """
+    source, target = edge.source_block, edge.target_block
+    if source is None or target is None or target in post_loop \
+            or edge.polarity is None:
+        return None
+    targets = [item.target_block for item in graph.outgoing_edges(source)
+               if item.polarity is not None
+               and item.target_block is not None]
+    if target not in targets or not (
+            source in graph.same_line_branch_blocks
+            or any(other != target
+                   and other in graph.same_line_branch_blocks
+                   for other in targets)):
+        return None
+    if target in graph.jump_stub_blocks \
+            and target not in graph.later_line_jump_stub_blocks \
+            and target not in graph.threaded_tail_blocks \
+            and len(graph.blocks[target].successors) == 1:
+        return _pattern_shared_arm(graph, target, forbidden, post_loop)
+    if target in graph.pop_stub_blocks \
+            and source in graph.guard_only_blocks \
+            and not graph.blocks[target].successors \
+            and _terminal_exit(graph.outgoing_edges(target)):
+        if not _pattern_pop_copies(graph, target):
+            return None
+        return _terminal_region(graph, target, forbidden,
+                                allow_pop_entry=True)
+    return None
 
 
 def _threaded_tail_skip(graph: ControlFlowGraph, edge: BlockEdge,
@@ -245,14 +326,30 @@ def _break_arm_region(graph: ControlFlowGraph, target: int,
                      for edge in graph.outgoing_edges(identity))
     if not (terminal or protected or inner_loop):
         return None
-    if not merge and not (terminal and protected):
+    if not merge and not (terminal and protected) and not inner_loop:
         return None
+    # A guarded nonterminating inner loop (``if q(): while True:
+    # g()`` with remaining outer work) has no merge and no
+    # terminal exit, but both loops carry back-edges: the arm is
+    # enclosing body code, not a separate root inventing a break
+    # and an ``else`` on the outer loop. The guard entry is what
+    # separates it from an unconditional infinite child, which
+    # eliminates the outer back-edge and never reaches here.
     return region
 
 
+@dataclass(frozen=True)
+class _SkipContext:
+    """The sets a terminal-skip decision reads beside the edge."""
+
+    arm_added: Set[int]
+    interval_starts: Set[int]
+    back_sources: Sequence[int]
+    post_loop: Optional[Set[int]] = None
+
+
 def _terminal_skip(graph: ControlFlowGraph, edge: BlockEdge,
-                   arm_added: Set[int], interval_starts: Set[int],
-                   back_sources: Sequence[int]) -> bool:
+                   ctx: _SkipContext) -> bool:
     """Whether an edge into a would-be terminal region is a break.
 
     A break/handler stub target, the tail a break guard threads to,
@@ -266,11 +363,30 @@ def _terminal_skip(graph: ControlFlowGraph, edge: BlockEdge,
     source_stub = edge.source_block in graph.jump_stub_blocks \
         or (edge.source_block in graph.pop_stub_blocks
             and graph.blocks[edge.source_block].start_offset
-            not in interval_starts) \
-        or (edge.source_block in arm_added
+            not in ctx.interval_starts) \
+        or (edge.source_block in ctx.arm_added
             and edge.source_block in graph.explicit_jump_blocks)
-    return stub_target or source_stub \
-        or _threaded_tail_skip(graph, edge, back_sources)
+    if stub_target or source_stub:
+        return True
+    if edge.target_block in graph.head_marker_blocks \
+            and edge.target_block in graph.threaded_tail_blocks:
+        return True  # the break marker before its threaded tail
+        # copy, wherever in the body the guard sits
+    if not _threaded_tail_skip(graph, edge, ctx.back_sources):
+        return False
+    # A threaded-tail target the fallthrough seed already reaches
+    # is the post-loop merge a break threads to. One it does not
+    # reach, beside a separate fallthrough tail, is a terminal
+    # arm in the body (``else: return h()``: the call makes the
+    # block long enough to read as a tail, where ``return 1``
+    # does not), and the terminal-region test decides it. With
+    # no fallthrough seed at all (``while True``) the two are
+    # the same shape and the tail reading stands (#534). A
+    # head-marker target carries the break statement's own
+    # marker before the tail copy, where a return arm's block
+    # starts with the return expression.
+    return not ctx.post_loop or edge.target_block in ctx.post_loop \
+        or edge.target_block in graph.head_marker_blocks
 
 
 def _break_arm_entry(graph: ControlFlowGraph, edge: BlockEdge,
@@ -292,7 +408,8 @@ def _break_arm_entry(graph: ControlFlowGraph, edge: BlockEdge,
         or edge.target_block in post_loop \
         or edge.target_block in graph.pop_stub_blocks \
         or edge.target_block in graph.jump_stub_blocks \
-        or edge.target_block in graph.cleanup_blocks
+        or edge.target_block in graph.cleanup_blocks \
+        or edge.target_block in graph.head_marker_blocks
     return not outside \
         and graph.blocks[edge.target_block].start_offset < boundary
 

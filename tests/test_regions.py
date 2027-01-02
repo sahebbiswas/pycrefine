@@ -896,6 +896,65 @@ _SIGNATURES = {
         "def f(c):\n    while True:\n        if c or c:\n"
         "            return 1\n",
         (("loop", False, ("return",), ()),)),
+    # A plain/compound return guard with work after it branches
+    # on its own later line, where condition and duplicated-
+    # condition blocks branch on the loop line: widened
+    # fallthrough equivalents must not absorb the genuine return
+    # arm as a further condition block or duplicated flow, in
+    # either outer, with an else arm or work before it, with a
+    # bare or work tail, or tail-less under a compound condition.
+    "plain_return_guard_for_work_after": (
+        "def f(xs, a):\n    for i in xs:\n        if a:\n"
+        "            return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "plain_return_guard_while_work_after": (
+        "def f(x, a):\n    while x:\n        if a:\n"
+        "            return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_or_return_guard_for_bare_tail": (
+        "def f(xs, a, b):\n    for i in xs:\n        if a or b:\n"
+        "            return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_and_return_guard_for_bare_tail": (
+        "def f(xs, a, b):\n    for i in xs:\n        if a and b:\n"
+        "            return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_or_return_guard_while_work_tail": (
+        "def f(x, a, b):\n    while x:\n        if a or b:\n"
+        "            return 1\n        g()\n    k()\n    x = 1\n"
+        "    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_and_return_guard_while_work_tail": (
+        "def f(x, a, b):\n    while x:\n        if a and b:\n"
+        "            return 1\n        g()\n    k()\n    x = 1\n"
+        "    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_or_return_guard_while_bare_tail": (
+        "def f(x, a, b):\n    while x:\n        if a or b:\n"
+        "            return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_and_return_guard_while_bare_tail": (
+        "def f(x, a, b):\n    while x:\n        if a and b:\n"
+        "            return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "plain_return_guard_else_arm_work_after": (
+        "def f(xs, a):\n    for i in xs:\n        if a:\n"
+        "            return 1\n        else:\n            g()\n"
+        "        h()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "compound_return_guard_work_before": (
+        "def f(xs, a, b):\n    for i in xs:\n        h()\n"
+        "        if a or b:\n            return 1\n        g()\n"
+        "    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "tail_less_or_condition_return_guard": (
+        "def f(x, y):\n    while x or y:\n        if x:\n"
+        "            return 1\n        g()\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "tail_less_and_condition_return_none_guard": (
+        "def f(x, y):\n    while x and y:\n        if x:\n"
+        "            return None\n        g()\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
     "arm_inner_loop_break_else": (
         "def f(xs, ys):\n    for x in xs:\n        if x:\n"
         "            for y in ys:\n                h(y)\n"
@@ -1926,13 +1985,17 @@ _SIGNATURES = {
         "    k()\n    x = 1\n    return x\n",
         (("loop", False, ("fallthrough", "continue"),
           (("loop", True, ("fallthrough", "break"), ()),)),)),
+    # A bare continue after the wrapper, last in the body: its
+    # stub jumps on the continue line from the child's break
+    # landing, where the else clause's inverted branch merges
+    # into it and closing flow jumps on a loop line.
     "wrapper_except_else_inverted_branch_closing_tail": (
         "def f(xs, ys):\n    for x in xs:\n        try:\n"
         "            for y in ys:\n                if y: break\n"
         "            else:\n                if not q(): work()\n"
         "        except ValueError:\n            clean()\n"
         "        continue\n",
-        (("loop", False, ("fallthrough",),
+        (("loop", False, ("fallthrough", "continue"),
           (("loop", True, ("fallthrough", "break"), ()),)),)),
     # A ternary condition's arms reach the body through join
     # blocks, so the body entry is no branch target; on rotated
@@ -1941,6 +2004,85 @@ _SIGNATURES = {
         "def f():\n    while (g() if q() else h()):\n"
         "        work()\n    tail()\n    return 1\n",
         (("loop", False, ("fallthrough",), ()),)),
+    # A wrapper around a ternary/compound condition splits its
+    # protected interval into fragments around the condition
+    # arms on some layouts; a fragment sharing the header
+    # interval's handler and depth is the same wrapper, not a
+    # wrapper inside the body crossing the condition DAG, so
+    # the fallthrough survives and no break/return is invented.
+    "try_ternary_while_handler_tail": (
+        "def f(x):\n    try:\n        while (a() if x else b()):\n"
+        "            g()\n    except ValueError:\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "try_ternary_while_handler_bare": (
+        "def f(x):\n    try:\n        while (a() if x else b()):\n"
+        "            g()\n    except ValueError:\n        h()\n"
+        "    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "with_ternary_while_bare_tail": (
+        "def f(x):\n    with m():\n        while (a() if x else b()):\n"
+        "            g()\n    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "try_and_while_handler_bare": (
+        "def f(x, y):\n    try:\n        while x and y:\n"
+        "            g()\n    except ValueError:\n        h()\n"
+        "    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "try_or_while_handler_bare": (
+        "def f(x, y):\n    try:\n        while x or y:\n"
+        "            g()\n    except ValueError:\n        h()\n"
+        "    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "with_and_while_work_tail": (
+        "def f(x, y):\n    with m():\n        while x and y:\n"
+        "            g()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    # A finally wrapper around an inner loop that never exits
+    # normally leaves no reachable outer back-edge; the
+    # FOR_ITER header and the interval separating it from the
+    # inner header still name the outer loop. A bare continue
+    # after a child loop, bare or last in a try/with/finally
+    # wrapper, jumps on its own later line from the child's
+    # exit landing (or leaves its dead stub there on the SETUP
+    # layout), where that landing closing the iteration jumps
+    # on a loop/cleanup line.
+    "for_finally_inner_while_true_no_break": (
+        "def f(xs):\n    for i in xs:\n        try:\n"
+        "            while True:\n                g()\n"
+        "        finally:\n            cleanup()\n        k()\n"
+        "    return 2\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, (), ()),)),)),
+    "for_try_inner_while_true_bare_continue": (
+        "def f(xs, a):\n    for i in xs:\n        try:\n"
+        "            while True:\n                if a:\n"
+        "                    break\n                g()\n"
+        "        except ValueError:\n            h()\n"
+        "        continue\n        k()\n    return 2\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("break",), ()),)),)),
+    "for_with_inner_while_true_bare_continue": (
+        "def f(xs, a):\n    for i in xs:\n        with m():\n"
+        "            while True:\n                if a:\n"
+        "                    break\n                g()\n"
+        "        continue\n        k()\n    return 2\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("break",), ()),)),)),
+    "for_finally_inner_while_true_bare_continue": (
+        "def f(xs, a):\n    for i in xs:\n        try:\n"
+        "            while True:\n                if a:\n"
+        "                    break\n                g()\n"
+        "        finally:\n            cleanup()\n"
+        "        continue\n        k()\n    return 2\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("break",), ()),)),)),
+    "for_inner_while_true_bare_continue": (
+        "def f(xs, a):\n    for i in xs:\n        while True:\n"
+        "            if a:\n                break\n            g()\n"
+        "        continue\n        k()\n    return 2\n",
+        (("loop", False, ("fallthrough", "continue"),
+          (("loop", False, ("break",), ()),)),)),
     "ternary_while_continue": (
         "def f():\n    while (g() if q() else h()):\n        if r():\n"
         "            continue\n        work()\n    tail()\n    return 1\n",
@@ -2036,6 +2178,351 @@ _SIGNATURES = {
         "            else:\n                continue\n"
         "        except ValueError:\n            e()\n    return 1\n",
         (("loop", False, ("fallthrough", "continue"), ()),)),
+    # Fix round (PR #538 review): enclosing handler at a
+    # shape-less header, guarded nonterminating child, call-valued
+    # else terminal arms, tail-less rotated while, chained
+    # comparisons, wrapper condition absorption and nested
+    # terminal arms. One signature per shape on every layout.
+    "enclosing_try_while_true_handler_for": (
+        "def f(xs):\n    try:\n        while True:\n            g()\n"
+        "    except ValueError:\n        for x in xs:\n            h(x)\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, (), ()),
+         ("loop", False, ("fallthrough",), ()))),
+    "guarded_infinite_inner": (
+        "def f(xs):\n    for x in xs:\n        if q():\n"
+        "            while True:\n                g()\n        h()\n"
+        "    k()\n    y = 1\n    return y\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, (), ()),)),)),
+    "else_return_call": (
+        "def f(xs):\n    for x in xs:\n        if x:\n            g()\n"
+        "        else:\n            return h()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "else_return_ternary": (
+        "def f(xs):\n    for x in xs:\n        if x:\n            g()\n"
+        "        else:\n            return 1 if y else 2\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "else_raise_call": (
+        "def f(xs):\n    for x in xs:\n        if x:\n            g()\n"
+        "        else:\n            raise E(h())\n    return 2\n",
+        (("loop", False, ("fallthrough", "raise"), ()),)),
+    "tail_less_while_continue": (
+        "def f(x):\n    while x:\n        if d():\n            continue\n"
+        "        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "tail_less_while": (
+        "def f(x):\n    while x:\n        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "chained_compare_while": (
+        "def f(x):\n    while 0 < x < 5:\n        x = g(x)\n    z()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "chained_compare_while_continue": (
+        "def f(x):\n    while 0 < x < 5:\n        if d():\n"
+        "            continue\n        x = g(x)\n    z()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "chained_compare_while_and": (
+        "def f(x):\n    while 0 < x < 5 and d():\n        x = g(x)\n"
+        "    z()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "chained_compare_while_or": (
+        "def f(x):\n    while 0 < x < 5 or d():\n        x = g(x)\n"
+        "    z()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "with_if_in_for": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            if x:\n                g()\n        work()\n"
+        "    tail()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "with_if_else_in_for": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            if c():\n                g()\n            else:\n"
+        "                h()\n    tail()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "nested_for_return": (
+        "def f(a, b, c):\n    for i in a:\n        for j in b:\n"
+        "            if c:\n                return 1\n",
+        (("loop", False, ("fallthrough", "return"),
+          (("loop", False, ("fallthrough", "return"), ()),)),)),
+    "nested_for_raise": (
+        "def f(a, b, c):\n    for i in a:\n        for j in b:\n"
+        "            if c:\n                raise E\n",
+        (("loop", False, ("fallthrough", "raise"),
+          (("loop", False, ("fallthrough", "raise"), ()),)),)),
+    "nested_inner_while_return": (
+        "def f(a, c):\n    for i in a:\n        while c:\n"
+        "            if c:\n                return 1\n",
+        (("loop", False, ("fallthrough", "return"),
+          (("loop", False, ("fallthrough", "return"), ()),)),)),
+    # Fix round 2 (PR #538 pre-push review): negated chained
+    # comparisons, tail-less compound/chained/ternary
+    # conditions, wrapper ternary joins absorbed as condition,
+    # and an enclosing wrapper at a shape-less inner header
+    # nested in an outer loop. One signature per shape on
+    # every layout.
+    "not_chained_compare_while": (
+        "def f(x):\n    while not (0 < x < 5):\n"
+        "        x = g(x)\n    k()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "not_chained_compare_while_continue": (
+        "def f(x):\n    while not (0 < x < 5):\n"
+        "        if x == 9:\n            continue\n"
+        "        x = g(x)\n    k()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "not_chained_compare_long_while": (
+        "def f(x):\n    while not (0 < x < 5 < 10):\n"
+        "        x = g(x)\n    k()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "not_chained_compare_and_while": (
+        "def f(x):\n    while not (0 < x < 5) and d():\n"
+        "        x = g(x)\n    k()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "tail_less_chained_compare_while": (
+        "def f(x):\n    while 0 < x < 5:\n        x = g(x)\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "tail_less_chained_compare_while_continue": (
+        "def f(x):\n    while 0 < x < 5:\n"
+        "        if x == 9:\n            continue\n"
+        "        x = g(x)\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "tail_less_and_while": (
+        "def f(x, y):\n    while x and y:\n        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "tail_less_and_while_continue": (
+        "def f(x, y):\n    while x and y:\n"
+        "        if x:\n            continue\n        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "tail_less_or_while": (
+        "def f(x, y):\n    while x or y:\n        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "tail_less_ternary_while": (
+        "def f(x):\n    while (a() if x else b()):\n        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "tail_less_ternary_while_continue": (
+        "def f(x):\n    while (a() if x else b()):\n"
+        "        if x:\n            continue\n        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "tail_less_chained_and_while": (
+        "def f(x):\n    while 0 < x < 5 and d():\n"
+        "        x = g(x)\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "tail_less_chained_or_while": (
+        "def f(x):\n    while 0 < x < 5 or d():\n"
+        "        x = g(x)\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    # Fix round 4 (PR #538 re-review): a multiline while
+    # condition. Its blocks branch on each operand's line, in
+    # the initial chain and the duplicated copy alike, so
+    # condition identity is that line set/span, not branch-line
+    # equality with the first block: equality invented a break
+    # (3.14/3.15 work-only, return guard on 3.12-3.15) and a
+    # phantom child (continue guard, 3.12/3.13). A guard after
+    # the span branches on a later line; a one-line guard, body
+    # work on the closing line, and chained/ternary conditions
+    # spelled over several lines are the same identity.
+    "multiline_and_while_work_tail": (
+        "def f(x, y):\n    while (x\n            and y):\n"
+        "        g()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_or_while_work_tail": (
+        "def f(x, y):\n    while (x\n            or y):\n"
+        "        g()\n    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_and_while_work_bare_tail": (
+        "def f(x, y):\n    while (x\n            and y):\n"
+        "        g()\n    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_or_while_work_bare_tail": (
+        "def f(x, y):\n    while (x\n            or y):\n"
+        "        g()\n    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_and_while_tail_less": (
+        "def f(x, y):\n    while (x\n            and y):\n"
+        "        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_or_while_tail_less": (
+        "def f(x, y):\n    while (x\n            or y):\n"
+        "        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_and_while_return_guard": (
+        "def f(x, y, c):\n    while (x\n            and y):\n"
+        "        if c:\n            return 1\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "multiline_or_while_return_guard": (
+        "def f(x, y, c):\n    while (x\n            or y):\n"
+        "        if c:\n            return 1\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "multiline_and_while_break_guard": (
+        "def f(x, y, c):\n    while (x\n            and y):\n"
+        "        if c:\n            break\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "multiline_or_while_break_guard": (
+        "def f(x, y, c):\n    while (x\n            or y):\n"
+        "        if c:\n            break\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "multiline_and_while_continue_guard": (
+        "def f(x, y, c):\n    while (x\n            and y):\n"
+        "        if c:\n            continue\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_or_while_continue_guard": (
+        "def f(x, y, c):\n    while (x\n            or y):\n"
+        "        if c:\n            continue\n        g()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_and_while_return_guard_tail_less": (
+        "def f(x, y, c):\n    while (x\n            and y):\n"
+        "        if c:\n            return 1\n        g()\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "multiline_or_while_continue_guard_tail_less": (
+        "def f(x, y, c):\n    while (x\n            or y):\n"
+        "        if c:\n            continue\n        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_and_while_oneline_return_guard": (
+        "def f(x, y, c):\n    while (x\n            and y):\n"
+        "        if c: return 1\n        g()\n    return 2\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "multiline_and_while_body_on_closing_line": (
+        "def f(x, y):\n    while (x and\n            y): g()\n"
+        "    return 2\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_chained_while_continue": (
+        "def f(x):\n    while (0 < x\n            < 5):\n"
+        "        if x == 9:\n            continue\n"
+        "        x = g(x)\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_chained_and_while_tail_less": (
+        "def f(x):\n    while (0 < x\n            < 5 and d()):\n"
+        "        x = g(x)\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_ternary_while_work": (
+        "def f(x, y):\n    while (a()\n            if x else b()):\n"
+        "        g()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_ternary_while_continue": (
+        "def f(x, y, c):\n    while (a()\n            if x else b()):\n"
+        "        if c:\n            continue\n        g()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    # Fix round 5 (PR #538 re-review): the multiline line set
+    # was still incomplete where a duplicated block branches
+    # on a line only the initial chain names -- three or more
+    # operands on their own lines, a ternary's boolop arms and
+    # a mixed ``or``/``and`` tail-less (invented return,
+    # fallthrough lost to a phantom child under a continue
+    # guard, return-only), and branching body work on the
+    # closing line, absorbed with the first duplicated block
+    # so the last duplicated block read as a break guard
+    # (3.12/3.13; single-line spellings were correct). The
+    # closing-line suite is the whole body, so it has no
+    # continue-guard spelling.
+    "multiline_and3_while_tail_less": (
+        "def f(x, y, z):\n    while (x\n            and y\n"
+        "            and z):\n        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_and3_while_continue_tail_less": (
+        "def f(x, y, z, c):\n    while (x\n            and y\n"
+        "            and z):\n        if c:\n            continue\n"
+        "        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_ternary_boolop_arms_while_tail_less": (
+        "def f(x):\n    while (a() and b()\n"
+        "            if x else c() or d()):\n        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_ternary_boolop_arms_while_continue_tail_less": (
+        "def f(x, c):\n    while (a() and b()\n"
+        "            if x else c() or d()):\n        if c:\n"
+        "            continue\n        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_or_and_while_tail_less": (
+        "def f(x, y, z):\n    while (x\n            or y and z):\n"
+        "        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_or_and_while_continue_tail_less": (
+        "def f(x, y, z, c):\n    while (x\n            or y and z):\n"
+        "        if c:\n            continue\n        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_ternary_or_test_while_tail_less": (
+        "def f(x, y):\n    while (a()\n            if x or y else b()):\n"
+        "        g()\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_ternary_or_test_while_continue_tail_less": (
+        "def f(x, y, c):\n    while (a()\n            if x or y else b()):\n"
+        "        if c:\n            continue\n        g()\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "multiline_and_while_ternary_work_on_closing_line": (
+        "def f(x, y, c):\n    while (x and\n"
+        "            y): z = 1 if c else 2\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_and_while_boolop_work_on_closing_line": (
+        "def f(x, y, c, d):\n    while (x and\n"
+        "            y): z = c and d\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "multiline_and_while_semicolon_work_on_closing_line": (
+        "def f(x, y, c):\n    while (x and\n"
+        "            y): g(); z = 1 if c else 2\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "try_ternary_work_in_for": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            y = 1 if c() else 2\n"
+        "        except ValueError:\n            k()\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "with_ternary_work_in_for": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            y = 1 if c() else 2\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "finally_ternary_work_in_for": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            y = 1 if c() else 2\n"
+        "        finally:\n            cleanup()\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "try_boolop_work_in_for": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            y = c() and d()\n"
+        "        except ValueError:\n            k()\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "while_try_ternary_work": (
+        "def f(x):\n    while x:\n        try:\n"
+        "            y = 1 if c() else 2\n"
+        "        except ValueError:\n            k()\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "enclosing_try_inner_handler_for_in_for": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            while True:\n                g()\n"
+        "        except ValueError:\n"
+        "            for y in xs:\n                h(y)\n"
+        "        k()\n    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, (), ()),
+           ("loop", False, ("fallthrough",), ()))),)),
+    "enclosing_with_inner_in_for": (
+        "def f(xs):\n    for x in xs:\n        with cm():\n"
+        "            while True:\n                g()\n"
+        "        k()\n    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, (), ()),)),)),
+    "enclosing_try_guarded_inner_handler_for_in_for": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            while True:\n"
+        "                if g():\n                    break\n"
+        "        except ValueError:\n"
+        "            for y in xs:\n                h(y)\n"
+        "        k()\n    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("break",), ()),
+           ("loop", False, ("fallthrough",), ()))),)),
     "no_loop": (
         "def f(a):\n    if a:\n        return 1\n    return 2\n",
         ()),
@@ -2463,6 +2950,30 @@ _MATCH_SIGNATURES = {
         "                case _:\n                    continue\n"
         "        except ValueError:\n            e()\n    return 1\n",
         (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_return": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case 1 | 2:\n                return 2\n"
+        "            case _:\n                g()\n        h()\n"
+        "    k()\n    y = 1\n    return y\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "match_or_pattern_raise": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case 1 | 2:\n                raise ValueError()\n"
+        "            case _:\n                g()\n        h()\n"
+        "    k()\n    y = 1\n    return y\n",
+        (("loop", False, ("fallthrough", "raise"), ()),)),
+    "match_or_pattern_work_return": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case 1 | 2:\n                g()\n"
+        "                return 2\n            case _:\n"
+        "                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "match_or_pattern_return_call": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case 1 | 2:\n                return h()\n"
+        "            case _:\n                g()\n        h()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
     "match_nested_continue": (
         "def f(xs):\n    for x in xs:\n        match x:\n            case 1:\n                match y:\n                    case 2:\n                        continue\n"
         "                    case 3:\n                        g()\n            case 4:\n                g()\n        h()\n    return 1\n",
@@ -2760,6 +3271,22 @@ class TestLoopRegionIdentity(unittest.TestCase):
         self.assertEqual(semantic_signature(tree),
                          (("loop", False, ("fallthrough", "continue"), ()),))
 
+    def test_extended_arg_continue_stub(self):
+        # A long body makes the guarded continue's backward jump
+        # need EXTENDED_ARG on some layouts; the prefix is not
+        # work, so the block is still a jump stub and the
+        # continue exit is reported on every layout.
+        source = ("def f(xs):\n    for x in xs:\n"
+                  + "        work()\n" * 30
+                  + "        if x:\n            continue\n"
+                  "        tail()\n    k()\n    y = 1\n"
+                  "    return y\n")
+        graph, tree = _tree(source)
+        self.assertEqual(validate_loop_regions(graph, tree), ())
+        self.assertEqual(semantic_signature(tree),
+                         (("loop", False,
+                           ("fallthrough", "continue"), ()),))
+
     def test_guarded_continue_through_finally_is_not_exponential(self):
         # Sequential conditionals in a finally copy merge and
         # re-branch; walking every predecessor path back to the
@@ -2777,18 +3304,23 @@ class TestLoopRegionIdentity(unittest.TestCase):
                             f"                a{i}()\n"
                             for i in range(count))
                   + "    return 1\n")
-        original = loop_continue._through_entry
+        # Count predecessor-block visits, not walk invocations:
+        # the iterative walk enters each block through
+        # _enter_through_block, so disabling the memo shows up
+        # here as an exponential visit count where counting
+        # _through_entry calls alone stayed at two.
+        original = loop_continue._enter_through_block
         calls = []
 
         def counting(*args, **kwargs):
             calls.append(1)
             return original(*args, **kwargs)
 
-        loop_continue._through_entry = counting
+        loop_continue._enter_through_block = counting
         try:
             graph, tree = _tree(source)
         finally:
-            loop_continue._through_entry = original
+            loop_continue._enter_through_block = original
         self.assertEqual(semantic_signature(tree),
                          (("loop", False, ("fallthrough", "continue"), ()),))
         self.assertLessEqual(len(calls), 4 * len(graph.blocks))
@@ -2803,9 +3335,21 @@ class TestLoopRegionIdentity(unittest.TestCase):
         # reverse reachability walk per jumping block, not a
         # forward walk per earlier guard (80 arms took ~3k walks).
         # Adjacency is indexed by source/target block, so neither
-        # walk scans every edge per visited block. Call counts,
-        # not wall clock, bound the traversal.
-        from pycrefine.analysis import loop_continue, loop_exits
+        # walk scans every edge per visited block. Sequential
+        # rotated ``while`` loops with a continue guard: header
+        # cores and pair verdicts are cached across folds and
+        # only condition-frontier pairs are tried, so core
+        # building stays linear where rescanning every header
+        # pair after each fold took ~300k core builds at 40
+        # loops. Sequential conditionals in one body: the DAG
+        # reachability check propagates through a worklist
+        # instead of rescanning the complete DAG per step,
+        # counted by block visits inside the check below --
+        # counting its calls cannot tell the two apart.
+        # Call counts, not wall clock, bound the traversal.
+        from pycrefine.analysis import (loop_continue, loop_dag,
+                                        loop_exits, loop_merge,
+                                        loop_shape)
         cases = [
             (loop_exits, "_inside_body_span",
              "def f(xs, ys, a):\n    for x in xs:\n"
@@ -2813,6 +3357,12 @@ class TestLoopRegionIdentity(unittest.TestCase):
                        "                break\n            h()\n"
                        for _ in range(40))
              + "    return 1\n"),
+            (loop_merge, "_natural_core",
+             "def f(x):\n"
+             + "".join("    while x:\n        if d():\n"
+                       "            continue\n        g()\n"
+                       for _ in range(40))
+             + "    z()\n"),
             (loop_continue, "_normally_reaches",
              "def f(xs):\n    for x in xs:\n"
              + "".join(f"        if c{i}():\n            continue\n"
@@ -2835,6 +3385,48 @@ class TestLoopRegionIdentity(unittest.TestCase):
                     setattr(module, name, original)
                 self.assertEqual(validate_loop_regions(graph, tree), ())
                 self.assertLessEqual(len(calls), len(graph.blocks))
+        # A compound condition's DAG reachability: each block
+        # is visited once per exit by the worklist, where
+        # rescanning the DAG per propagation step visits it
+        # once per step -- quadratic in the DAG size per call.
+        # Count block visits inside _dag_reaches_both, per
+        # call, not the calls themselves.
+        visits = []
+        original_visit = loop_dag._dag_block_predecessors
+        original_reaches = loop_dag._dag_reaches_both
+
+        def counting_visit(*args, **kwargs):
+            visits.append(1)
+            return original_visit(*args, **kwargs)
+
+        def counting_reaches(graph, blocks, exits, stubs=frozenset(),
+                             start=None):
+            before = len(visits)
+            result = original_reaches(graph, blocks, exits, stubs,
+                                      start)
+            # Two exits, each block visited once per exit,
+            # plus the exit seeds themselves.
+            self.assertLessEqual(
+                len(visits) - before,
+                2 * (len(blocks) + len(stubs) + len(exits[1]) + 1))
+            return result
+
+        loop_dag._dag_block_predecessors = counting_visit
+        loop_dag._dag_reaches_both = counting_reaches
+        loop_shape._dag_reaches_both = counting_reaches
+        try:
+            graph, tree = _tree(
+                "def f():\n    while "
+                + " and ".join(f"a{i}()" for i in range(80))
+                + ":\n        g()\n    z()\n")
+        finally:
+            loop_dag._dag_block_predecessors = original_visit
+            loop_dag._dag_reaches_both = original_reaches
+            loop_shape._dag_reaches_both = original_reaches
+        self.assertEqual(validate_loop_regions(graph, tree), ())
+        self.assertEqual(semantic_signature(tree),
+                         (("loop", False, ("fallthrough",), ()),))
+        self.assertTrue(visits)
 
     def test_sequential_else_try_loops_stay_bounded(self):
         # Sequential inner loops each closing with an ``else``
@@ -2993,25 +3585,23 @@ class TestLoopRegionIdentity(unittest.TestCase):
         # on 3.11/3.12 and reads as closing flow; on 3.13+ it
         # threads straight back on the pass line, exactly a
         # continue arm's stub, and reads as that continue, as
-        # a pass second arm after a capture pattern does. On
-        # the SETUP layout (3.9/3.10) the work arm's branch out
-        # of the body reads as a break with a spurious else,
-        # the documented conditional-branch limit.
+        # a pass second arm after a capture pattern does. The
+        # work arm merely falling through reads as fallthrough
+        # on every layout: the condition search no longer
+        # absorbs the wrapper body into a condition DAG, which
+        # on 3.10 also invented a break and else for the pass
+        # arm; it now merges into the closing stub as on
+        # 3.11/3.12.
         def wrap(body):
             return ("def f(xs):\n    for x in xs:\n        try:\n"
                     + body
                     + "        except ValueError:\n            e()\n"
                     "    return 1\n")
-        setup = sys.version_info[:2] in ((3, 9), (3, 10))
-        fallthrough = (("loop", True, ("fallthrough", "break"), ()),) \
-            if setup else (("loop", False, ("fallthrough",), ()),)
+        fallthrough = (("loop", False, ("fallthrough",), ()),)
         cont = (("loop", False, ("fallthrough", "continue"), ()),)
         if sys.version_info[:2] == (3, 9):
             pass_expected = cont
-        elif sys.version_info[:2] == (3, 10):
-            pass_expected = (("loop", True,
-                              ("fallthrough", "break", "continue"), ()),)
-        elif sys.version_info[:2] in ((3, 11), (3, 12)):
+        elif sys.version_info[:2] in ((3, 10), (3, 11), (3, 12)):
             pass_expected = fallthrough
         else:
             pass_expected = cont

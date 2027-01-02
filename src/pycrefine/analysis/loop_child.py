@@ -594,6 +594,23 @@ def _child_exit_blocks(
                 if target in state.genuine_blocks \
                         or _is_else_continue(state, other, shape, edge):
                     continue
+                # A bare continue after a child loop is the stub
+                # its break stub lands on, jumping to this header
+                # on the continue's own later line; after a
+                # finally wrapper it merges into the cleanup
+                # block instead, carrying explicit-jump evidence.
+                # The same landing closing the iteration jumps
+                # on a loop/cleanup line, and flowing to
+                # remaining work lands on that work; an else
+                # clause's continue stub/cleanup copy is reached
+                # from the child header, not a break stub.
+                if (target in graph.explicit_jump_blocks
+                        or target in graph.later_line_jump_stub_blocks) \
+                        and graph.blocks[target].successors == (header,) \
+                        and (edge.source_block in graph.jump_stub_blocks
+                             or edge.source_block in graph.pop_stub_blocks):
+                    state.genuine_blocks.add(target)
+                    continue
                 state.child_blocks.add(target)
                 state.exit_landings.add(target)
     changed = True

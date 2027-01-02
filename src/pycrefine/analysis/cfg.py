@@ -57,14 +57,25 @@ head merged with its first guard, where a genuine condition block starts with th
 condition itself, so an else-arm ``break`` guard threaded straight to the tail is not a
 condition whose fallthrough is that tail. ``same_line_branch_blocks`` name branch blocks
 entered from a branch on the same line: the next block of one compound guard/condition
-statement, where a guard after a genuine condition branches on a later line, so a
-compound else-arm ``break`` guard is one guard chain, not a condition plus a guard.
+statement spelled on one line, where a guard after a genuine condition branches on a
+later line, so a compound else-arm ``break`` guard is one guard chain, not a condition
+plus a guard. A multiline statement's later blocks branch on their operands' lines
+and are not named here; their identity is the statement's branch-line set.
 ``later_line_jump_stub_blocks`` name jump stubs whose jump starts on a later line
 than every guard branch reaching them, or than the arm work (or ``case _:`` marker)
 in every predecessor block: an explicit ``continue`` stub, where a branch-end arm
 stub jumps on its arm work's line. ``work_branch_blocks`` name branch blocks holding
 a statement on an earlier line than the branch: work merged before a guard, where a
-pure guard/condition block holds only its own statement.
+pure guard/condition block holds only its own statement. ``branch_lines`` gives
+each block's conditional-branch line (``None`` where it has none or they
+disagree): the blocks of one condition statement branch on its span of lines,
+initial and duplicated alike -- one line spelled on one line, each operand's
+line spelled over several -- where a guard in the body branches after that
+span, so a compound guard chain is not a condition DAG however its arms
+thread to a pure return block. ``jump_lines`` gives each block's
+unconditional-jump line: a closing jump carries the loop line, an explicit
+``continue`` after a wrapper its own later line, even where the jump merges
+into the wrapper's cleanup block and no stub signal survives (3.9).
 
 This module assigns no semantic region ownership. Whether a jump is a ``break`` or a
 ``continue``, and which handler section belongs to which try, is #459's job, performed
@@ -95,6 +106,7 @@ from typing import AbstractSet, Dict, Iterable, List, Optional, Sequence, Set, T
 from ..instructions import BytecodeInstruction
 from .evidence import (CodeEvidence, EdgeKind, EvidenceEdge, ExitKind, ProtectedInterval,
                        extract_evidence)
+from .cfg_signals import _STUB_FILLER_OPS, _STUB_TAIL_OPS, _line_signals
 from .exception_table import ExceptionTableEntry
 
 
@@ -244,8 +256,8 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # guard, not a condition block.
     head_marker_blocks: Tuple[int, ...] = ()
     # Branch blocks entered from a branch on the same line: the next
-    # block of one compound guard/condition statement, not a guard
-    # after a genuine condition.
+    # block of one compound guard/condition statement spelled on
+    # one line, not a guard after a genuine condition.
     same_line_branch_blocks: Tuple[int, ...] = ()
     # Jump stubs whose jump starts on a later line than every guard
     # branch reaching them, or than the arm work in every
@@ -261,6 +273,25 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # own line and a handler raise's match pops carry no
     # ``POP_EXCEPT`` however many blank lines precede the raise.
     break_copy_blocks: Tuple[int, ...] = ()
+    # Each block's conditional-branch line by identity, ``None``
+    # where the block has no conditional branch or its branches
+    # disagree: condition blocks branch on the condition span's
+    # lines, a body guard after that span.
+    branch_lines: Tuple[Optional[int], ...] = ()
+    # Each block's unconditional-jump line by identity, ``None``
+    # where it has none: a closing jump carries the loop line, an
+    # explicit continue its own later line.
+    jump_lines: Tuple[Optional[int], ...] = ()
+    # Blocks holding a ``FOR_ITER``: a for loop's header, named
+    # even where no reachable back-edge survives to name it (an
+    # inner loop in a finally wrapper that never exits normally
+    # leaves the closing jump dead or eliminated).
+    for_iter_blocks: Tuple[int, ...] = ()
+    # Each block's latest instruction line by identity, ``None``
+    # where it has none: an explicit continue stub jumps later
+    # than every line in its predecessor blocks, where a closing
+    # stub jumps on the last work's line.
+    max_block_lines: Tuple[Optional[int], ...] = ()
     # Adjacency and offset indexes, built once below: recovery
     # walks edges and looks intervals up per visited block, and
     # scanning every edge/block per visit is cubic on sequential
@@ -361,7 +392,14 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
                  f"later_line_jump_stubs="
                  f"{identities(self.later_line_jump_stub_blocks)} "
                  f"work_branches={identities(self.work_branch_blocks)} "
-                 f"break_copies={identities(self.break_copy_blocks)}"]
+                 f"break_copies={identities(self.break_copy_blocks)} "
+                 f"branch_lines="
+                 f"{','.join('-' if line is None else str(line) for line in self.branch_lines) or '-'} "
+                 f"jump_lines="
+                 f"{','.join('-' if line is None else str(line) for line in self.jump_lines) or '-'} "
+                 f"for_iter={identities(self.for_iter_blocks)} "
+                 f"max_block_lines="
+                 f"{','.join('-' if line is None else str(line) for line in self.max_block_lines) or '-'}"]
         lines.extend(_dump_block(block) for block in self.blocks)
         lines.extend(_dump_edge(edge) for edge in self.edges)
         lines.extend(_dump_interval(interval) for interval in self.intervals)
@@ -532,13 +570,7 @@ def _reachable(entry: int, successors: Sequence[Set[int]]) -> Set[int]:
         work.extend(sorted(successors[identity], reverse=True))
     return seen
 
-
 _POP_OPS = frozenset({"POP_TOP", "POP_ITER", "POP_EXCEPT", "POP_BLOCK"})
-_STUB_TAIL_OPS = frozenset({
-    "JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT",
-    "JUMP_ABSOLUTE", "BREAK_LOOP", "CONTINUE_LOOP", "RERAISE"})
-_STUB_FILLER_OPS = frozenset({"NOT_TAKEN", "CACHE"})
-
 
 def _mid_block_break_pop(effective: List[Tuple[str, Optional[int]]]) -> bool:
     """Whether a mid-block pop run is a break after arm work.
@@ -742,7 +774,7 @@ def _threaded_tails(blocks: Tuple[BasicBlock, ...],
         # that tail): look through that marker block to the tail's
         # first real instruction, on the same line evidence.
         if all(opnames_at[offset]
-               <= {"NOP", "NOT_TAKEN", "CACHE", "RESUME"}
+               <= {"NOP", "NOT_TAKEN", "CACHE", "RESUME", "EXTENDED_ARG"}
                for offset in offsets) \
                 and any(opnames_at[offset] == {"NOP"}
                         for offset in offsets) \
@@ -750,7 +782,7 @@ def _threaded_tails(blocks: Tuple[BasicBlock, ...],
             successor = blocks[edge.target_block].successors[0]
             offsets += blocks[successor].offsets
         for offset in offsets:
-            if opnames_at[offset] <= {"NOP", "NOT_TAKEN", "CACHE", "RESUME"}:
+            if opnames_at[offset] <= {"NOP", "NOT_TAKEN", "CACHE", "RESUME", "EXTENDED_ARG"}:
                 if opnames_at[offset] == {"NOP"}:
                     marker_lines.add(line_of(offset))
                 continue
@@ -765,74 +797,6 @@ def _threaded_tails(blocks: Tuple[BasicBlock, ...],
                 threaded_tails.add(edge.target_block)
             break
     return tuple(sorted(threaded_tails))
-
-
-def _line_signals(blocks: Tuple[BasicBlock, ...], edges: Sequence[BlockEdge],
-                  jump_stub_blocks: Tuple[int, ...],
-                  opnames_at: Dict[int, Set[str]],
-                  lines_at: Dict[int, Set[Optional[int]]]
-                  ) -> Tuple[Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]]:
-    """Same-line branch chain blocks, later-line stubs, work branches.
-
-    A compound guard branches from several blocks on one line; a guard
-    after a genuine condition branches on a later line. An explicit
-    ``continue`` stub jumps later than its guard and any arm work before
-    it; a branch-end arm stub jumps on the loop line. An ambiguous
-    offset (two names, or disagreeing lines) names neither.
-    """
-    branch_lines: Dict[int, Optional[int]] = {}
-    jump_lines: Dict[int, Optional[int]] = {}
-    block_lines: Dict[int, Set[int]] = {}
-    marker_lines: Dict[int, Set[int]] = {}  # NOP marker lines per block
-    for block in blocks:
-        for offset in block.offsets:
-            named = opnames_at[offset] - _STUB_FILLER_OPS
-            if len(named) != 1:
-                continue
-            name = next(iter(named))
-            lines = lines_at[offset]
-            line = next(iter(lines)) if len(lines) == 1 else None
-            if line is not None and name not in {"NOP", "RESUME"}:
-                block_lines.setdefault(block.identity, set()).add(line)
-            elif line is not None and name == "NOP":
-                marker_lines.setdefault(block.identity, set()).add(line)
-            if name.startswith("POP_JUMP"):
-                if block.identity in branch_lines and branch_lines[block.identity] != line:
-                    branch_lines[block.identity] = None
-                else:
-                    branch_lines.setdefault(block.identity, line)
-            if name in _STUB_TAIL_OPS - {"RERAISE"}:
-                jump_lines[block.identity] = line
-    same_line = {edge.target_block for edge in edges
-                 if edge.evidence.polarity is not None
-                 and edge.source_block is not None and edge.target_block is not None
-                 and edge.source_block != edge.target_block
-                 and branch_lines.get(edge.source_block) is not None
-                 and branch_lines.get(edge.source_block)
-                 == branch_lines.get(edge.target_block)}
-    later_line = set()
-    for stub in jump_stub_blocks:
-        jump_line = jump_lines.get(stub)
-        guard_lines = [branch_lines[edge.source_block] for edge in edges
-                       if edge.target_block == stub
-                       and edge.evidence.polarity is not None
-                       and edge.source_block is not None and edge.source_block != stub
-                       and branch_lines.get(edge.source_block) is not None]
-        # A marker-only predecessor (``case _:`` NOP) names the
-        # arm's opening line where no guard reaches the stub.
-        predecessor_lines = [max(block_lines.get(pred) or marker_lines[pred])
-                             for pred in blocks[stub].predecessors if pred != stub
-                             and (block_lines.get(pred) or marker_lines.get(pred))]
-        if jump_line is not None and any(
-                lines and all(line is not None and line < jump_line for line in lines)
-                for lines in (guard_lines, predecessor_lines)):
-            later_line.add(stub)
-    work_branch = {identity for identity, branch_line in branch_lines.items()
-                   if branch_line is not None
-                   and any(line < branch_line
-                           for line in block_lines.get(identity, ()))}
-    return (tuple(sorted(same_line)), tuple(sorted(later_line)),
-            tuple(sorted(work_branch)))
 
 
 def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
@@ -927,7 +891,8 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
         block.identity for block, kind in zip(blocks, stub_kinds) if kind[8])
 
     threaded_tails = _threaded_tails(blocks, edges, opnames_at, lines_at)
-    same_line_branches, later_line_jump_stubs, work_branches = \
+    same_line_branches, later_line_jump_stubs, work_branches, branch_lines, \
+        jump_lines, for_iter_blocks, max_block_lines = \
         _line_signals(blocks, edges, jump_stub_blocks, opnames_at, lines_at)
     return ControlFlowGraph(blocks, tuple(edges), canonical, 0, cleanup_blocks,
                             pop_stub_blocks, jump_stub_blocks,
@@ -935,7 +900,8 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
                             threaded_tails, guard_only_blocks,
                             head_marker_blocks, same_line_branches,
                             later_line_jump_stubs, work_branches,
-                            break_copy_blocks)
+                            break_copy_blocks, branch_lines, jump_lines,
+                            for_iter_blocks, max_block_lines)
 
 
 def build_cfg(instrs: Sequence[BytecodeInstruction],
