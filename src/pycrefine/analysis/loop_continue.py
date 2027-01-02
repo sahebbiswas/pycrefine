@@ -868,11 +868,11 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     if _bare_continue_after_child(ctx, source, alternatives,
                                   explicit_stub, stub):
         return True
-    stub_like = copy or cleanup_chain or stub or work_arm
-    branch_end_arm = not (copy or stub or work_arm) and any(
-        arm == source for _guard, arm, _other in alternatives)
+    stub_like = (copy or cleanup_chain or stub or work_arm) and source not in ctx.child_blocks
+    branch_end_arm = branch_end_stub or (not (copy or stub or work_arm) and any(
+        arm == source for _guard, arm, _other in alternatives))
     cleanup_stub = source in graph.cleanup_blocks and not copy
-    if not stub_like or cleanup_stub or branch_end_stub or source in ctx.child_blocks \
+    if not stub_like or cleanup_stub \
             or _ternary_arm_stub(graph, source, alternatives) \
             or not alternatives or branch_end_arm:
         return False  # not a continue stub, an inner loop's END_FOR
