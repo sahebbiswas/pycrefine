@@ -45,6 +45,46 @@ def _tree(source):
 
 # One expected signature per shape, asserted on every layout in CI.
 _SIGNATURES = {
+    "for_inline_finally_return_marker": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        try:\n"
+        "            if x: return 1\n"
+        "        finally:\n"
+        "            clean()\n"
+        "        work()\n"
+        "    tail()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "for_negated_chain_raise_copy": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        if not (0 < x < 5):\n"
+        "            raise ValueError()\n"
+        "        work()\n"
+        "    tail()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "raise"), ()),)),
+    "for_ternary_return_with_fallthrough_join": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        with cm():\n"
+        "            if q() if x else h():\n"
+        "                return 1\n"
+        "        work()\n"
+        "    tail()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "for_short_circuit_assignment_finally": (
+        "def f(xs, p, q):\n"
+        "    for x in xs:\n"
+        "        try:\n"
+        "            a = p and q\n"
+        "        finally:\n"
+        "            clean()\n"
+        "        after()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
     "for_chained_comparison_return_arm": (
         "def f(xs):\n"
         "    for x in xs:\n"
@@ -52,6 +92,10 @@ _SIGNATURES = {
         "            return 1\n"
         "        g()\n"
         "    z()\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "for_negated_chained_comparison_return_arm": (
+        "def f(xs):\n    for x in xs:\n        if not (0 < x < 5):\n"
+        "            return 1\n        g()\n    z()\n",
         (("loop", False, ("fallthrough", "return"), ()),)),
     "for_child_exhaustion_shared_finally": (
         "def f(xs, ys):\n"
@@ -2649,6 +2693,18 @@ _SIGNATURES = {
 # guard DAG reaching that join, with the failure path reaching the
 # remaining work, is the witness, however the alternatives bind.
 _MATCH_SIGNATURES = {
+    "for_match_or_pattern_nonterminating_child": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        match x:\n"
+        "            case 1 | 2:\n"
+        "                while True:\n"
+        "                    g()\n"
+        "            case _:\n"
+        "                h()\n"
+        "        after()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough",), (("loop", False, (), ()),)),)),
     "match_continue": (
         "def f(xs):\n    for x in xs:\n        match x:\n            case 1:\n                continue\n"
         "            case 2:\n                g()\n        h()\n    return 1\n",

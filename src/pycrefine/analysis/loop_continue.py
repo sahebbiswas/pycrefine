@@ -121,8 +121,11 @@ def _entry_guarded(graph: ControlFlowGraph, entries: Set[int], identity: int,
         if edge.polarity is not None:
             frame.guarded = True
             continue
-        stub = len(graph.blocks[source].offsets) <= 2 \
-            and graph.blocks[source].successors == (frame.identity,)
+        # A match capture can feed a separate SETUP-layout continue stub.
+        capture = source in graph.unpack_blocks and frame.identity in graph.stack_stub_blocks
+        stub = (capture or source in graph.stack_stub_blocks) and (
+            len(graph.blocks[source].offsets) <= 2
+            and graph.blocks[source].successors == (frame.identity,))
         if not stub and source not in entries:
             return False, False
         # A stub's own incoming is checked the same way; an earlier

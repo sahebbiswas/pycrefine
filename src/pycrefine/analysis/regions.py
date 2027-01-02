@@ -292,7 +292,7 @@ from .cfg import (BlockEdge, ControlFlowGraph, _can_reach_header, _dominators,
                   _reraise_only)
 from .evidence import EdgeKind, ExitKind
 from .loop_arm import (_SkipContext, _break_arm_entry, _break_arm_region,
-                       _handler_break_copy, _pattern_terminal_region,
+                       _handler_break_copy, _condition_arm_region,
                        _sequential_break_copy, _terminal_region,
                        _terminal_skip)
 from .loop_child import (_HeaderEdges, _child_exit_blocks,
@@ -494,7 +494,8 @@ def _natural_body(ctx: _LoopContext,
     body = _natural_core(graph, header, back_sources)
     barriers = dominators.get(header, set()) - {header}
     interval_starts = {interval.start for interval in graph.intervals}
-    terminal_added: Set[int] = set()
+    interval_ends = {interval.end for interval in graph.intervals}
+    guarded_added: Set[int] = set()
     arm_added: Set[int] = set()
     while True:
         handler_blocks = _handler_blocks(graph, header, body, dominators,
@@ -528,19 +529,19 @@ def _natural_body(ctx: _LoopContext,
                 # tail is forbidden either way, which is what stops
                 # body flow into the merge reading as a terminal
                 # branch.
-                region = _pattern_terminal_region(
+                region = _condition_arm_region(
                     graph, edge,
-                    (body - terminal_added - arm_added) | post_loop
+                    (body - guarded_added - arm_added) | post_loop
                     | barriers | {header}, post_loop) \
                     if edge.target_block not in body else None
                 if region is not None:
                     added.update(region - body)
-                    terminal_added.update(region)
+                    guarded_added.update(region)
                     body.update(region)
                     changed = True
                     continue
                 if _terminal_skip(graph, edge, _SkipContext(
-                        arm_added, interval_starts, back_sources,
+                        arm_added, interval_starts, interval_ends, back_sources,
                         post_loop)):
                     continue
                 if edge.kind not in (EdgeKind.NORMAL,
@@ -550,7 +551,7 @@ def _natural_body(ctx: _LoopContext,
                     continue
                 region = _terminal_region(
                     graph, edge.target_block,
-                    (body - terminal_added - arm_added) | post_loop
+                    (body - guarded_added - arm_added) | post_loop
                     | barriers | {header})
                 if region is not None:
                     # Arms sharing one cleanup copy (a ternary return
@@ -559,7 +560,7 @@ def _natural_body(ctx: _LoopContext,
                     # the body flow the forbidden set exists to keep
                     # out.
                     added.update(region - body)
-                    terminal_added.update(region)
+                    guarded_added.update(region)
                     body.update(region)
                     changed = True
         # Break arms: a guard branch into an arm holding an inner
@@ -583,8 +584,8 @@ def _natural_body(ctx: _LoopContext,
             assert edge.target_block is not None
             region = _break_arm_region(
                 graph, edge.target_block,
-                (body - terminal_added - arm_added) | barriers | {header},
-                post_loop, terminal_added | arm_added)
+                (body - guarded_added - arm_added) | barriers | {header},
+                post_loop, guarded_added | arm_added)
             if region is not None:
                 added.update(region - body)
                 arm_added.update(region)

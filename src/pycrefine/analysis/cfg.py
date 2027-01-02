@@ -296,7 +296,9 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # Explicit raise opcode blocks, and comparison operand duplication blocks.
     bare_raise_blocks: FrozenSet[int] = frozenset()
     comparison_chain_blocks: FrozenSet[int] = frozenset()
-    # Source-line and instruction identity for terminal copies with cleanup.
+    marker_blocks: FrozenSet[int] = frozenset()
+    stack_stub_blocks: FrozenSet[int] = frozenset()
+    unpack_blocks: FrozenSet[int] = frozenset()
     terminal_copy_signatures: Tuple[Optional[Tuple[Tuple[str, Optional[int], Optional[int]], ...]], ...] = ()
     # Adjacency and offset indexes, built once below: recovery
     # walks edges and looks intervals up per visited block, and
@@ -924,7 +926,16 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
                                              for offset in block.offsets)
                                       and any(opnames_at[offset] & {"ROT_THREE", "SWAP"}
                                               for offset in block.offsets)),
-                            terminal_copies)
+                            frozenset(block.identity for block in blocks if all(
+                                opnames_at[offset] <= _STUB_FILLER_OPS | {"NOP"}
+                                for offset in block.offsets)),
+                            frozenset(block.identity for block in blocks if all(
+                                opnames_at[offset] <= _STUB_FILLER_OPS | _POP_OPS
+                                | _STUB_TAIL_OPS | {"NOP", "SWAP", "ROT_TWO", "END_FOR"}
+                                for offset in block.offsets)),
+                            frozenset(block.identity for block in blocks if any(
+                                opnames_at[offset] & {"UNPACK_SEQUENCE", "UNPACK_EX"}
+                                for offset in block.offsets)), terminal_copies)
 
 
 def build_cfg(instrs: Sequence[BytecodeInstruction],

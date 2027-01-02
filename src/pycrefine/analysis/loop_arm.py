@@ -140,25 +140,71 @@ def _pattern_pop_copies(graph: ControlFlowGraph, target: int) -> bool:
                for identity in graph.pop_stub_blocks)
 
 
-def _pattern_shared_arm(graph: ControlFlowGraph, target: int,
-                        forbidden: Set[int],
-                        post_loop: Set[int]) -> Optional[Set[int]]:
-    """The shared terminal arm behind an OR-pattern success stub."""
+def _condition_arm_join(graph: ControlFlowGraph, target: int,
+                        source: int, post_loop: Set[int]) -> Optional[int]:
+    """Return the arm entry shared by successful branches on one line."""
     arm = graph.blocks[target].successors[0]
     predecessors = graph.blocks[arm].predecessors
-    if arm in post_loop or len(predecessors) < 2 or not all(
-            predecessor in graph.jump_stub_blocks
-            for predecessor in predecessors):
+    if arm in post_loop or len(predecessors) < 2:
         return None
-    region = _terminal_region(graph, arm, forbidden,
-                              allow_pop_entry=True)
+    line = _branch_line(graph, source)
+    for predecessor in predecessors:
+        if predecessor in graph.jump_stub_blocks:
+            continue
+        if _branch_line(graph, predecessor) == line and line is not None:
+            continue
+        if predecessor in graph.marker_blocks and line is not None and all(
+                _branch_line(graph, parent) == line
+                for parent in graph.blocks[predecessor].predecessors):
+            continue
+        return None
+    return arm
+
+
+def _joined_arm(graph: ControlFlowGraph, target: int,
+                         source: int, forbidden: Set[int],
+                         post_loop: Set[int]) -> Optional[Set[int]]:
+    """Recover a terminal arm or a child loop through a condition join."""
+    jump_join = target in graph.jump_stub_blocks \
+        and target not in graph.later_line_jump_stub_blocks \
+        and target not in graph.threaded_tail_blocks
+    comparison_pop = target in graph.pop_stub_blocks \
+        and source in graph.comparison_chain_blocks
+    if not (comparison_pop or jump_join) or len(graph.blocks[target].successors) != 1:
+        return None
+    comparison_jump = jump_join and any(
+        parent in graph.comparison_chain_blocks
+        and _branch_line(graph, parent) == _branch_line(graph, source)
+        for parent in graph.blocks[source].predecessors)
+    arm = graph.blocks[target].successors[0] if comparison_pop or comparison_jump \
+        else _condition_arm_join(graph, target, source, post_loop)
+    if arm is None:
+        return None
+    region = _terminal_region(graph, arm, forbidden | {target},
+                              allow_pop_entry=not comparison_jump)
+    if region is None and jump_join and not comparison_jump:
+        region = _joined_child_arm(graph, arm, forbidden | {target}, post_loop)
     return None if region is None else region | {target}
 
 
-def _pattern_terminal_region(graph: ControlFlowGraph, edge: BlockEdge,
+def _joined_child_arm(graph: ControlFlowGraph, arm: int, forbidden: Set[int],
+                      post_loop: Set[int]) -> Optional[Set[int]]:
+    """A shared subject pop followed by a loop that cannot return to the core."""
+    successors = graph.blocks[arm].successors
+    if arm in forbidden or arm not in graph.stack_stub_blocks or len(successors) != 1:
+        return None
+    region = _break_arm_region(graph, successors[0], forbidden | {arm}, post_loop, set())
+    if region is None or not any(
+            edge.is_back and edge.target_block in region
+            for block in region for edge in graph.outgoing_edges(block)):
+        return None
+    return region | {arm}
+
+
+def _condition_arm_region(graph: ControlFlowGraph, edge: BlockEdge,
                              forbidden: Set[int],
                              post_loop: Set[int]) -> Optional[Set[int]]:
-    """Terminal arm entered through OR-pattern success stubs, or ``None``.
+    """Recover an arm entered through comparison, ternary or pattern stubs.
 
     ``case 1 | 2: return 2`` emits a forward jump stub from each
     successful alternative to the shared arm, whose subject pop
@@ -183,22 +229,14 @@ def _pattern_terminal_region(graph: ControlFlowGraph, edge: BlockEdge,
                    and other in graph.same_line_branch_blocks
                    for other in targets)):
         return None
-    if target in graph.jump_stub_blocks \
-            and target not in graph.later_line_jump_stub_blocks \
-            and target not in graph.threaded_tail_blocks \
-            and len(graph.blocks[target].successors) == 1:
-        chained = any(parent in graph.comparison_chain_blocks
-                      and _branch_line(graph, parent) == _branch_line(graph, source)
-                      for parent in graph.blocks[source].predecessors)
-        region = _terminal_region(graph, graph.blocks[target].successors[0],
-                                  forbidden | {target}) if chained else None
-        return region | {target} if region is not None else _pattern_shared_arm(
-            graph, target, forbidden, post_loop)
+    if graph.blocks[target].successors:
+        return _joined_arm(graph, target, source, forbidden, post_loop)
     if target in graph.pop_stub_blocks \
             and source in graph.guard_only_blocks \
             and not graph.blocks[target].successors \
             and _terminal_exit(graph.outgoing_edges(target)):
-        if not _pattern_pop_copies(graph, target):
+        if source not in graph.comparison_chain_blocks \
+                and not _pattern_pop_copies(graph, target):
             return None
         return _terminal_region(graph, target, forbidden,
                                 allow_pop_entry=True)
@@ -356,6 +394,7 @@ class _SkipContext:
 
     arm_added: Set[int]
     interval_starts: Set[int]
+    interval_ends: Set[int]
     back_sources: Sequence[int]
     post_loop: Optional[Set[int]] = None
 
@@ -380,11 +419,13 @@ def _terminal_skip(graph: ControlFlowGraph, edge: BlockEdge,
             and edge.source_block in graph.explicit_jump_blocks)
     if stub_target or source_stub:
         return True
+    terminal_copy = graph.blocks[edge.target_block].start_offset in ctx.interval_ends \
+        and _terminal_exit(graph.outgoing_edges(edge.target_block))
     if edge.target_block in graph.head_marker_blocks \
-            and edge.target_block in graph.threaded_tail_blocks:
+            and edge.target_block in graph.threaded_tail_blocks and not terminal_copy:
         return True  # the break marker before its threaded tail
         # copy, wherever in the body the guard sits
-    if not _threaded_tail_skip(graph, edge, ctx.back_sources):
+    if terminal_copy or not _threaded_tail_skip(graph, edge, ctx.back_sources):
         return False
     # A threaded-tail target the fallthrough seed already reaches
     # is the post-loop merge a break threads to. One it does not
