@@ -6,6 +6,7 @@ import types
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from .state import PrescanState
 from ..analysis import (normalise_common_constants, normalise_delegated_virtual_iterators,
+                        normalise_delete_via_store,
                         normalise_virtual_iterators, parse_exception_table)
 from ..diagnostics import INTERNAL_ERROR, STACK_UNDERFLOW, DecompilationError, Diagnostic
 from ..expr import UnknownExpression
@@ -176,6 +177,11 @@ class DecompilerBase:
             # 3.15 keeps two stack items per loop iterator; spell the slot
             # counts and the <genexpr> prologue the one-item way (#415).
             self.instructions = normalise_virtual_iterators(self.instructions)
+        if self._supports("delete_via_store"):
+            # 3.16 alpha: `del x` is PUSH_NULL; STORE_* (DELETE_* removed);
+            # spell it the old way. Except-as cleanup then reads e=None; del e.
+            self.instructions = normalise_delete_via_store(
+                self.instructions, tuple(self.target_version))
         if self._supports("delegated_virtual_iterators"):
             # 3.15 keeps two stack items for a delegated iterator too; spell
             # yield from / await / async for the one-item way (#416).

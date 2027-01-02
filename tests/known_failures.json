@@ -979,5 +979,42 @@
         "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true"
       ]
     }
+  ],
+  "3.16": [
+    {
+      "issue": 448,
+      "reason": "3.16 alpha compiler folds starred empty set displays (boundary erased in bytecode) and try-exit shapes from #451 are not reconstructed yet on 3.16",
+      "tests": [
+        "tests/test_basic.py::TestStarredSetDisplay::test_leading_set_keeps_construction_boundary",
+        "tests/test_basic.py::TestStarredSetDisplay::test_nested_unhashable_display_stays_starred",
+        "tests/test_basic.py::TestStarredSetDisplay::test_same_behavior",
+        "tests/test_basic.py::TestStarredSetDisplay::test_source_keeps_the_displays",
+        "tests/test_try_exits.py::TestTryExits::test_retry_loop_pass_then_inner_try_reraise",
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_before_a_loop_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_bare_except_return_before_a_while_true",
+        "tests/test_try_exits.py::TestTryExits::test_break_clause_with_a_post_loop_tail",
+        "tests/test_try_exits.py::TestTryExits::test_break_in_a_clause_of_a_try_in_a_nested_while_true",
+        "tests/test_try_exits.py::TestTryExits::test_clause_try_inside_an_enclosing_try",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_a_retry_loop",
+        "tests/test_try_exits.py::TestTryExits::test_earlier_try_before_continue_and_raise_clauses",
+        "tests/test_try_exits.py::TestTryExits::test_empty_finally_handler_continue_with_a_tail",
+        "tests/test_try_exits.py::TestTryExits::test_empty_try_except_star_binding_is_local",
+        "tests/test_try_exits.py::TestTryExits::test_enclosing_except_star",
+        "tests/test_try_exits.py::TestTryExits::test_except_type_jump_expression",
+        "tests/test_try_exits.py::TestTryExits::test_guarded_outer_inner_try_break_with_a_tail",
+        "tests/test_try_exits.py::TestTryExits::test_if_body_ending_in_try_except_with_an_else",
+        "tests/test_try_exits.py::TestTryExits::test_inner_except_finally_break_in_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_in_a_finally",
+        "tests/test_try_exits.py::TestTryExits::test_inner_try_return_inside_a_clause",
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_in_a_while_true",
+        "tests/test_try_exits.py::TestTryExits::test_nested_try_rejoin_with_a_finally",
+        "tests/test_try_exits.py::TestTryExits::test_sequential_trys_sharing_a_loop_exit"
+      ],
+      "cases": {
+        "tests/test_basic.py::TestComprehensions::test_inlined_comprehension_shapes": [
+          "print_in_list"
+        ]
+      }
+    }
   ]
 }

@@ -13,7 +13,13 @@ def split_superinstructions(body: List[BytecodeInstruction]) -> List[BytecodeIns
     """
     out: List[BytecodeInstruction] = []
     for ins in body:
-        if ins.opname == "STORE_FAST_LOAD_FAST" and isinstance(ins.argval, (tuple, list)):
+        if ins.opname == "STORE_FAST_STORE_FAST" and isinstance(ins.argval, (tuple, list)):
+            first, second = ins.argval
+            out.append(BytecodeInstruction(ins.opcode, "STORE_FAST", None, first,
+                                           ins.offset, ins.starts_line, ins.is_jump_target))
+            out.append(BytecodeInstruction(ins.opcode, "STORE_FAST", None, second,
+                                           ins.offset + 1, None, False))
+        elif ins.opname == "STORE_FAST_LOAD_FAST" and isinstance(ins.argval, (tuple, list)):
             store, load = ins.argval
             out.append(BytecodeInstruction(ins.opcode, "STORE_FAST", None, store,
                                            ins.offset, ins.starts_line, ins.is_jump_target))

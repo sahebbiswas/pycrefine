@@ -1,4 +1,4 @@
-"""Read the bytecode of CPython 3.10 to 3.15 without the host's ``dis`` module (#94).
+"""Read the bytecode of CPython 3.10 to 3.16 alpha without the host's ``dis`` module (#94).
 
 ``dis`` decodes with the opcode table, cache layout and argument conventions of the interpreter
 that runs it, so it cannot read bytecode that another version wrote. ``decode_instructions``
@@ -30,6 +30,8 @@ _PAIR_OPS = frozenset(("LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW
 # and spellings stay in tables.py; tests/test_decode.py checks this against dis.
 _COMMON_CONSTANTS_315 = (AssertionError, NotImplementedError, tuple, all, any, list, set,
                          None, "", True, False, -1)
+# 3.16 adds frozenset and the empty tuple.
+_COMMON_CONSTANTS_316 = _COMMON_CONSTANTS_315 + (frozenset, ())
 
 
 class _Opcodes:  # pylint: disable=too-few-public-methods  # read-only indexes of one version's data
@@ -322,6 +324,8 @@ class _Resolver:  # pylint: disable=too-few-public-methods  # one method: argume
             return arg, table["intrinsic_2"][arg]
         if version >= (3, 14):
             if name == "LOAD_COMMON_CONSTANT":
+                if version >= (3, 16):
+                    return _COMMON_CONSTANTS_316[arg], table["common_constants"][arg]
                 if version >= (3, 15):
                     return _COMMON_CONSTANTS_315[arg], table["common_constants"][arg]
                 return arg, table["common_constants"][arg]

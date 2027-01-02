@@ -20,6 +20,7 @@ for those.
 <!-- support-matrix:start -->
 | Python | Support | Backend | Reads on another host | CI workflow | Correctness baseline | Differential baseline |
 | --- | --- | --- | --- | --- | --- | --- |
+| 3.16 | reconstructable | `Decompiler314` | yes | no | no | no |
 | 3.15 | tested | `Decompiler314` | yes | yes | yes | yes |
 | 3.14 | tested | `Decompiler314` | yes | yes | yes | yes |
 | 3.13 | tested | `Decompiler314` | yes | yes | yes | yes |

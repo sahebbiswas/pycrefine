@@ -278,6 +278,11 @@ _STACKSINK_OPS = frozenset((
     "CALL_INTRINSIC_1", "TO_BOOL",
     "FORMAT_VALUE", "FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE", "CALL_FUNCTION_EX", "CALL_KW",
     "COMPARE_OP", "IS_OP", "CONTAINS_OP", "BINARY_SUBSCR",
+    # A conditional expression can join at the attribute it feeds
+    # (del (a if c else b).attr, (a if c else b).attr), at a subscript
+    # delete it keys (del a[b if c else d]), or at the COPY that tests it
+    # for a following or/and ((a if c else b) or d).
+    "DELETE_ATTR", "DELETE_SUBSCR", "LOAD_ATTR", "COPY",
 ))
 
 class DecompilerGeneric(DecompilerBase):
@@ -1006,21 +1011,30 @@ class DecompilerGeneric(DecompilerBase):
         *index_at* maps an instruction's offset to its index.
         """
         instrs = self.instructions
+        if k + 1 < len(instrs) and instrs[k + 1].opname == "SEND":
+            # 3.16 alpha: no PUSH_NULL + sent None before SEND
+            return self._send_loop(k + 1, index_at)
         if k + 2 >= len(instrs) or instrs[k + 1].opname != "LOAD_CONST" or instrs[k + 1].argval is not None:
             return None
-        second = instrs[k + 2]
-        if second.opname == "YIELD_FROM":          # 3.9, 3.10
+        if instrs[k + 2].opname == "YIELD_FROM":          # 3.9, 3.10
             return {k + 1, k + 2}, set()
-        if second.opname != "SEND":                # 3.11+
+        if instrs[k + 2].opname != "SEND":                # 3.11+
             return None
+        return self._send_loop(k + 2, index_at, gone_from=k + 1)
+
+    def _send_loop(self, send_at: int, index_at: Dict[int, int],
+                   gone_from: Optional[int] = None) -> Optional[Tuple[Set[int], Set[int]]]:
+        """The SEND loop of a `yield from` whose SEND is at *send_at* (see `_yield_from_loop`)."""
+        instrs = self.instructions
+        second = instrs[send_at]
         end = index_at.get(self._get_jump_target(second))
-        if end is None or end <= k + 2:
+        if end is None or end <= send_at:
             return None
         # (inside an exception handler the CLEANUP_THROW that catches a throw stays in line, before END_SEND)
         last = end - 2 if instrs[end - 1].opname == "CLEANUP_THROW" else end - 1
-        if last <= k + 2 or instrs[last].opname != "JUMP_BACKWARD_NO_INTERRUPT":
+        if last <= send_at or instrs[last].opname != "JUMP_BACKWARD_NO_INTERRUPT":
             return None
-        gone = set(range(k + 1, end))
+        gone = set(range(send_at if gone_from is None else gone_from, end))
         released = {second.offset}
         if instrs[end].opname == "END_SEND":       # 3.12+: it leaves the value that was sent on
             gone.add(end)
@@ -3349,7 +3363,8 @@ class DecompilerGeneric(DecompilerBase):
         return self._eval_ternary_branch(instrs)
 
     _SHORT_CIRCUIT_WORDS = {"JUMP_IF_TRUE_OR_POP": "or", "JUMP_IF_FALSE_OR_POP": "and",
-                            "POP_JUMP_IF_TRUE": "or", "POP_JUMP_IF_FALSE": "and"}
+                            "POP_JUMP_IF_TRUE": "or", "POP_JUMP_IF_FALSE": "and",
+                            "POP_JUMP_IF_NOT_NONE": "??"}
 
     def _short_circuit_at(self, instrs: list, i: int) -> Optional[Tuple[str, int, int]]:
         """
@@ -3367,12 +3382,14 @@ class DecompilerGeneric(DecompilerBase):
         j = i + 1
         while j < len(instrs) and instrs[j].opname in ("TO_BOOL", "NOT_TAKEN", "CACHE"):
             j += 1
-        if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE"):
+        if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE", "POP_JUMP_IF_NOT_NONE"):
             return None
         k = j + 1
         while k < len(instrs) and instrs[k].opname in ("NOT_TAKEN", "CACHE"):
             k += 1
         if k >= len(instrs) or instrs[k].opname != "POP_TOP":
+            return None
+        if instrs[j].opname == "POP_JUMP_IF_NOT_NONE" and not self._supports("none_coalescing"):
             return None
         return self._SHORT_CIRCUIT_WORDS[instrs[j].opname], self._get_jump_target(instrs[j]), k + 1
 
@@ -11350,7 +11367,7 @@ class DecompilerGeneric(DecompilerBase):
                 j = k + 1
                 while j < len(instrs) and instrs[j].opname in skip:
                     j += 1
-                if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE"):
+                if j >= len(instrs) or instrs[j].opname not in ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE", "POP_JUMP_IF_NOT_NONE"):
                     continue
                 m = j + 1
                 while m < len(instrs) and instrs[m].opname in skip:
@@ -11362,7 +11379,9 @@ class DecompilerGeneric(DecompilerBase):
                     target = self._unthread_return(by_offset, instrs[m].offset, target)
                 if not isinstance(target, int) or target <= ins.offset or is_chain_cleanup(target):
                     continue
-                op = "and" if instrs[j].opname == "POP_JUMP_IF_FALSE" else "or"
+                op = {"POP_JUMP_IF_FALSE": "and", "POP_JUMP_IF_TRUE": "or", "POP_JUMP_IF_NOT_NONE": "??"}[instrs[j].opname]
+                if op == "??" and not self._supports("none_coalescing"):
+                    continue
                 resume = instrs[m + 1].offset if m + 1 < len(instrs) else instrs[m].offset + 2
                 self.prescan.boolop_copy[ins.offset] = (op, target, resume)
 
