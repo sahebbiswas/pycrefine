@@ -278,6 +278,11 @@ _STACKSINK_OPS = frozenset((
     "CALL_INTRINSIC_1", "TO_BOOL",
     "FORMAT_VALUE", "FORMAT_SIMPLE", "FORMAT_WITH_SPEC", "CONVERT_VALUE", "CALL_FUNCTION_EX", "CALL_KW",
     "COMPARE_OP", "IS_OP", "CONTAINS_OP", "BINARY_SUBSCR",
+    # A conditional expression can join at the attribute it feeds
+    # (del (a if c else b).attr, (a if c else b).attr), at a subscript
+    # delete it keys (del a[b if c else d]), or at the COPY that tests it
+    # for a following or/and ((a if c else b) or d).
+    "DELETE_ATTR", "DELETE_SUBSCR", "LOAD_ATTR", "COPY",
 ))
 
 class DecompilerGeneric(DecompilerBase):
