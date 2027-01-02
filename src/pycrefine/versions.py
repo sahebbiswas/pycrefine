@@ -69,13 +69,16 @@ VERSIONS: Tuple[PythonVersion, ...] = (
     # (#417) and unpacking in comprehensions (#418); opcode tables (#419) let
     # any host read it.
     PythonVersion((3, 15), 3650, 3699, TESTED, "Decompiler314", cross_host=True),
+    # 3.16 (alpha): magic 3710 in 3.16.0a3; ?? operator (PEP 824) compiles to
+    # COPY + POP_JUMP_IF_NOT_NONE.
+    PythonVersion((3, 16), 3700, 3749, RECONSTRUCTABLE, "Decompiler314", cross_host=True),
 )
 
 # Magic numbers above the newest band, up to this limit, belong to a Python newer than this
 # table. It is refused rather than decompiled with the newest backend. Anything higher is
 # not a plausible magic number at all (a source file or archive read as a header).
 FUTURE_MAGIC_LIMIT = 5000
-FUTURE_LABEL = "3.16+"
+FUTURE_LABEL = "3.17+"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -148,6 +151,11 @@ CAPABILITIES: Dict[str, Capability] = {
                                                  "emitted LOAD_CONST."),
     "lazy_import_flag": _since((3, 15), "IMPORT_NAME packs flags under the name index (arg >> 2); the low bits mark "
                                         "a lazy import (PEP 810)."),
+    # 3.16
+    "none_coalescing": _since((3, 16), "The ?? operator (PEP 824) compiles to COPY + POP_JUMP_IF_NOT_NONE, "
+                                        "keeping the left value when it is not None."),
+    "delete_via_store": _since((3, 16), "DELETE_* removed: del is PUSH_NULL + STORE_*, and conditional "
+                                         "annotations use CALL_INTRINSIC_2 INTRINSIC_ADD_CONDITIONAL_ANNOTATION."),
 }
 
 

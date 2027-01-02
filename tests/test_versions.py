@@ -48,11 +48,11 @@ class TestTable(unittest.TestCase):
         by_tag = {row.tag: row.backend for row in vs.VERSIONS}
         self.assertEqual(by_tag["3.9"], "Decompiler39")
         self.assertEqual({by_tag[t] for t in ("3.10", "3.11", "3.12")}, {"Decompiler311Plus"})
-        self.assertEqual({by_tag[t] for t in ("3.13", "3.14", "3.15")}, {"Decompiler314"})
+        self.assertEqual({by_tag[t] for t in ("3.13", "3.14", "3.15", "3.16")}, {"Decompiler314"})
 
     def test_every_tested_version_reads_across_hosts(self):
         self.assertEqual([row.tag for row in vs.VERSIONS if row.cross_host],
-                         [row.tag for row in vs.VERSIONS if row.support == vs.TESTED])
+                         [row.tag for row in vs.VERSIONS if row.reconstructable])
 
 
 class TestLookup(unittest.TestCase):
@@ -63,17 +63,17 @@ class TestLookup(unittest.TestCase):
             self.assertEqual(vs._get_python_version_from_magic(number), tag, number)
 
     def test_newer_than_the_table_is_future_not_the_newest_backend(self):
-        self.assertIsNone(vs.version_for_magic(3700))
-        self.assertTrue(vs.is_future_magic(3700))
+        self.assertIsNone(vs.version_for_magic(3750))
+        self.assertTrue(vs.is_future_magic(3750))
         self.assertTrue(vs.is_future_magic(vs.FUTURE_MAGIC_LIMIT))
-        self.assertEqual(vs._get_python_version_from_magic(3700), "3.16+")
+        self.assertEqual(vs._get_python_version_from_magic(3750), "3.17+")
 
     def test_implausible_numbers_are_unrecognized(self):
         for number in (0, 227, 3000, vs.FUTURE_MAGIC_LIMIT + 1, 0xBEEF):
             self.assertIsNone(vs._get_python_version_from_magic(number), number)
 
     def test_supported_range(self):
-        self.assertEqual(vs.supported_range(), "3.9 to 3.15")
+        self.assertEqual(vs.supported_range(), "3.9 to 3.16")
 
     def test_supported_range_needs_a_reconstructable_version(self):
         with mock.patch.object(vs, "VERSIONS", ()):
@@ -98,10 +98,10 @@ class TestLoaderUsesTheTable(unittest.TestCase):
             os.unlink(path)
 
     def test_a_newer_python_is_refused_with_its_name(self):
-        message = self.refused(3710)
+        message = self.refused(3750)
         self.assertIn("Invalid or unsupported Python magic number", message)
-        self.assertIn("appears to be from Python 3.16+", message)
-        self.assertIn("supports Python 3.9 to 3.15", message)
+        self.assertIn("appears to be from Python 3.17+", message)
+        self.assertIn("supports Python 3.9 to 3.16", message)
 
     def test_an_older_python_is_refused_with_its_name(self):
         for number, tag in ((3413, "3.8"), (3418, "3.8"), (3394, "3.7"), (3310, "3.4")):
