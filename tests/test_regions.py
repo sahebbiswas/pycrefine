@@ -45,6 +45,117 @@ def _tree(source):
 
 # One expected signature per shape, asserted on every layout in CI.
 _SIGNATURES = {
+    "for_chained_comparison_return_arm": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        if 0 < x < 5:\n"
+        "            return 1\n"
+        "        g()\n"
+        "    z()\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "for_child_exhaustion_shared_finally": (
+        "def f(xs, ys):\n"
+        "    for x in xs:\n"
+        "        try:\n"
+        "            for y in ys:\n"
+        "                if y:\n"
+        "                    break\n"
+        "        finally:\n"
+        "            clean()\n"
+        "        if q():\n"
+        "            work()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("fallthrough", "break"), ()),)),)),
+    "for_compound_guard_break": (
+        "def f(xs, a, b):\n"
+        "    for x in xs:\n"
+        "        if a and b:\n"
+        "            break\n"
+        "        g()\n"
+        "    z()\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "while_true_one_line_try_return_handler": (
+        "def f():\n"
+        "    while True:\n"
+        "        try: g()\n"
+        "        except ValueError: return 1\n",
+        (("loop", False, ("return",), ()),)),
+    "for_child_else_blank_line_closing": (
+        "def f(xs, ys):\n"
+        "    for x in xs:\n"
+        "        for y in ys:\n"
+        "            if y:\n"
+        "                break\n"
+        "        else:\n"
+        "            if q():\n"
+        "\n"
+        "                work()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", True, ("fallthrough", "break"), ()),)),)),
+    # Header identity is stable; handler continue classification is tracked in #536.
+    "while_true_except_continue_header_fold": (
+        "def f(x, g):\n"
+        "    while True:\n"
+        "        try:\n"
+        "            v = next(x)\n"
+        "        except StopIteration:\n"
+        "            continue\n"
+        "        g(v)\n",
+        (("loop", False, (), ()),)),
+    "while_true_negated_chain_continue": (
+        "def f(a, g):\n"
+        "    while True:\n"
+        "        if not 1 < a() < 9:\n"
+        "            continue\n"
+        "        g()\n",
+        (("loop", False, ("continue",), ()),)),
+    "for_child_nonterminating_try_wrapper": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        try:\n"
+        "            while True:\n"
+        "                if c():\n"
+        "                    work()\n"
+        "        except ValueError:\n"
+        "            h()\n"
+        "        k()\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, (), ()),)),)),
+    "while_true_child_multiline_raise": (
+        "def f(t, x, a, p, E):\n"
+        "    while 1:\n"
+        "        if not t:\n"
+        "            x()\n"
+        "        while 1:\n"
+        "            if a():\n"
+        "                if p:\n"
+        "                    break\n"
+        "            else:\n"
+        "                raise E('x',\n"
+        "                    t)\n",
+        (("loop", False, ("raise",),
+          (("loop", False, ("break", "raise"), ()),)),)),
+    "for_in_handler_explicit_bare_raise": (
+        "def f(xs):\n"
+        "    try:\n"
+        "        g()\n"
+        "    except ValueError:\n"
+        "        for x in xs:\n"
+        "            if x: raise\n"
+        "            work()\n"
+        "    tail()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "reraise"), ()),)),
+    "for_compound_call_guard_break": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        if q() and h():\n"
+        "            break\n"
+        "        work()\n"
+        "    tail()\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
     "for_plain": (
         "def f(xs):\n    for x in xs:\n        g(x)\n    return 1\n",
         (("loop", False, ("fallthrough",), ()),)),

@@ -81,17 +81,24 @@ def _claimed_handler_entries(
     strict_dominators = dominators.get(header, set()) - {header}
     # A ``try`` wrapping a shape-less ``while True`` starts its
     # protected interval at the header instruction itself, which
-    # neither the condition set nor the strict dominators name; a
-    # ``try`` first inside the body starts later in (or after)
-    # the header block.
+    # neither the condition set nor the strict dominators name.
+    # A one-line try in the body can start there too. Look for
+    # a protected loop marker or a protected closing edge.
+    closing_offsets = {edge.source_offset for edge in graph.incoming_edges(header)
+                       if edge.is_back and edge.source_block in body}
     at_header = shape is None
+    protected_closings = {
+        interval.handler_target for interval in graph.intervals
+        if at_header and (header in graph.head_marker_blocks
+                          or any(interval.start <= offset < interval.end
+                                 for offset in closing_offsets))}
     enclosing = set()
     for interval in graph.intervals:
         start = graph.block_at(interval.start)
         if start is not None and _enclosing_start(
                 graph, header, start.identity, interval.start,
                 _EnclosingContext(condition, strict_dominators,
-                                  at_header)):
+                                  interval.handler_target in protected_closings)):
             enclosing.add(interval.handler_target)
     entries = set()
     for interval in graph.intervals:
@@ -312,6 +319,13 @@ def _has_orelse(graph: ControlFlowGraph, header: int,
                                 break_reachable):
             continue  # not an else clause
         target = graph.blocks[exit_.target_block]
+        signatures = graph.terminal_copy_signatures
+        if header in graph.for_iter_blocks and signatures \
+                and signatures[target.identity] \
+                and any(signatures[other] == signatures[target.identity]
+                        for other in break_targets
+                        if other in graph.pop_stub_blocks):
+            continue  # the iterator pop and exhaustion duplicate the tail
         if exit_.target_block in graph.cleanup_blocks and \
                 _cleanup_stub_terminals(graph, exit_.target_block) \
                 <= break_reachable | barriers | {header}:
@@ -342,7 +356,6 @@ def _fallthrough_source(ctx: _LoopContext, edge: BlockEdge) -> bool:
     """
     shape = ctx.shape
     if edge.source_block == ctx.header \
-            or edge.source_block in ctx.graph.same_line_branch_blocks \
             or (shape is None and not edge.is_back):
         return True
     if shape is None or edge.source_block is None:
@@ -366,7 +379,8 @@ def _classify_edge(ctx: _LoopContext, edge: BlockEdge,
         return None
     if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
         return None  # handler ownership is TryRegion's (#461), not a loop exit
-    if source_in_handler and edge.exit_kind is ExitKind.RERAISE:
+    if source_in_handler and edge.exit_kind is ExitKind.RERAISE \
+            and edge.source_block not in ctx.graph.bare_raise_blocks:
         return None  # the handler's own re-raise is TryRegion's (#461); a
         # break/continue/return/raise written in the handler is a loop exit
     if edge.is_exit:

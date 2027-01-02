@@ -101,7 +101,8 @@ offset.
 """
 from bisect import bisect_right
 from dataclasses import dataclass, field
-from typing import AbstractSet, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import (AbstractSet, Dict, FrozenSet, Iterable, List, Optional,
+                    Sequence, Set, Tuple)
 
 from ..instructions import BytecodeInstruction
 from .evidence import (CodeEvidence, EdgeKind, EvidenceEdge, ExitKind, ProtectedInterval,
@@ -292,6 +293,11 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # than every line in its predecessor blocks, where a closing
     # stub jumps on the last work's line.
     max_block_lines: Tuple[Optional[int], ...] = ()
+    # Explicit raise opcode blocks, and comparison operand duplication blocks.
+    bare_raise_blocks: FrozenSet[int] = frozenset()
+    comparison_chain_blocks: FrozenSet[int] = frozenset()
+    # Source-line and instruction identity for terminal copies with cleanup.
+    terminal_copy_signatures: Tuple[Optional[Tuple[Tuple[str, Optional[int], Optional[int]], ...]], ...] = ()
     # Adjacency and offset indexes, built once below: recovery
     # walks edges and looks intervals up per visited block, and
     # scanning every edge/block per visit is cubic on sequential
@@ -894,6 +900,15 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
     same_line_branches, later_line_jump_stubs, work_branches, branch_lines, \
         jump_lines, for_iter_blocks, max_block_lines = \
         _line_signals(blocks, edges, jump_stub_blocks, opnames_at, lines_at)
+    terminal_offsets = {edge.source_offset for edge in edges if edge.is_exit}
+    by_offset = {ins.offset: ins for ins in instrs}
+    terminal_copies = tuple(
+        tuple((ins.opname, ins.arg, ins.starts_line) for ins in
+              (by_offset[offset] for offset in block.offsets)
+              if ins.opname not in {"END_FOR", "POP_ITER", "POP_TOP",
+                                    "CACHE", "EXTENDED_ARG", "NOP"})
+        if block.end_offset in terminal_offsets else None
+        for block in blocks)
     return ControlFlowGraph(blocks, tuple(edges), canonical, 0, cleanup_blocks,
                             pop_stub_blocks, jump_stub_blocks,
                             explicit_jump_blocks, cleanup_jump_blocks,
@@ -901,7 +916,15 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
                             head_marker_blocks, same_line_branches,
                             later_line_jump_stubs, work_branches,
                             break_copy_blocks, branch_lines, jump_lines,
-                            for_iter_blocks, max_block_lines)
+                            for_iter_blocks, max_block_lines,
+                            frozenset(block.identity for block in blocks
+                                      if "RAISE_VARARGS" in opnames_at[block.end_offset]),
+                            frozenset(block.identity for block in blocks
+                                      if any(opnames_at[offset] & {"DUP_TOP", "COPY"}
+                                             for offset in block.offsets)
+                                      and any(opnames_at[offset] & {"ROT_THREE", "SWAP"}
+                                              for offset in block.offsets)),
+                            terminal_copies)
 
 
 def build_cfg(instrs: Sequence[BytecodeInstruction],

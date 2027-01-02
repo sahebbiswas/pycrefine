@@ -185,10 +185,11 @@ def _fallthrough_equivalents(ctx: _DagContext, body_entry: int,
             for predecessor in graph.blocks[identity].predecessors:
                 targets = _branch_targets(graph, predecessor)
                 if identity in targets and (
-                        predecessor in graph.same_line_branch_blocks
-                        or any(other != identity
-                               and other in graph.same_line_branch_blocks
-                               for other in targets)):
+                        predecessor in graph.comparison_chain_blocks
+                        or any(parent in graph.comparison_chain_blocks
+                               and _branch_line(graph, parent)
+                               == _branch_line(graph, predecessor)
+                               for parent in graph.blocks[predecessor].predecessors)):
                     return True
             return False
 

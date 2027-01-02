@@ -760,10 +760,18 @@ def _duplicated_shape(ctx: _DagContext, header: int,
                       tuple(sorted(equivalents)))
 
 
-def _continue_witness(graph: ControlFlowGraph, header: int, entry: int,
-                      core: Set[int], back_sources: Set[int]) -> bool:
-    """A guard in the entry core continuing to the pass-through header."""
+def _continue_witness(ctx: _DagContext, header: int, entry: int,
+                      back_sources: Set[int]) -> bool:
+    """A guard or handler in the entry core continues to the pass-through."""
+    graph, core = ctx.graph, ctx.core
     interval_ends = {interval.end for interval in graph.intervals}
+    for interval in graph.intervals:
+        start = graph.block_at(interval.start)
+        handler = graph.block_at(interval.handler_target)
+        if start is not None and start.identity in core and handler is not None \
+                and any(handler.identity in ctx.dominators.get(source, ())
+                        for source in back_sources):
+            return True
     for guard in core:
         targets = _branch_targets(graph, guard)
         if len(targets) != 2:
@@ -804,7 +812,13 @@ def _remaining_work_exit(graph: ControlFlowGraph, header: int, entry: int,
                     or edge.kind not in (EdgeKind.NORMAL,
                                           EdgeKind.CONDITIONAL):
                 continue
-            if graph.blocks[edge.target_block].successors == (header,):
+            target = edge.target_block
+            successors = graph.blocks[target].successors
+            if len(successors) == 1 and (
+                    target in graph.pop_stub_blocks or target in graph.jump_stub_blocks
+            ) and successors[0] in graph.later_line_jump_stub_blocks:
+                successors = graph.blocks[successors[0]].successors
+            if successors == (header,):
                 continue  # the continue arm itself
             if _normal_reachable(graph, edge.target_block,
                                  {header, entry}) & closing_sources:
@@ -818,18 +832,10 @@ def _body_entry_fold(graph: ControlFlowGraph,
                      ) -> Optional[Tuple[int, int]]:
     """A pass-through header + body-entry header pair, or ``None``.
 
-    A ``while True`` whose continue guard is compound, goes through
-    cleanup, or sits after an inner loop splits into a pass-through
-    header the continue jumps to and a body-entry header (the guard
-    DAG's first block, the inner loop's setup block, work merged with
-    the guard) the closing jump targets. The pair is one loop when
-    the body entry has no genuine condition/duplicated shape of its
-    own, a guard inside its core continues to the pass-through header
-    with remaining body work on its other arm, and no exit from its
-    core lands on remaining work after an inner loop: a genuine inner
-    header has that shape, or its fallthrough/break exit reaches the
-    outer remaining work and its own closing flow, and the outer
-    continue guard sits outside its core.
+    A compound guard or handler can jump to a pass-through header
+    while the closing edge targets the body entry. The entry must
+    lack a loop condition of its own, and its core must reach the
+    pass-through on the continue path alone.
     """
     for header in by_header:
         if _branch_targets(graph, header):
@@ -857,8 +863,7 @@ def _body_entry_fold(graph: ControlFlowGraph,
             continue
         back_sources = {edge.source_block for edge in by_header[header]
                         if edge.source_block is not None}
-        if not back_sources or not _continue_witness(
-                graph, header, entry, core, back_sources):
+        if not back_sources or not _continue_witness(ctx, header, entry, back_sources):
             continue
         closing_sources = back_sources | {
             edge.source_block for edge in by_header[entry]

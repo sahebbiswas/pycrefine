@@ -12,6 +12,7 @@ from typing import List, Optional, Sequence, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind, ExitKind
+from .loop_dag import _branch_line
 
 
 def _pure_exit_stub(graph: ControlFlowGraph, identity: int) -> bool:
@@ -63,6 +64,12 @@ def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
     return False
 
 
+def _arm_exit(graph: ControlFlowGraph, edge: BlockEdge) -> bool:
+    return edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE) or (
+        edge.exit_kind is ExitKind.RERAISE
+        and edge.source_block in graph.bare_raise_blocks)
+
+
 def _terminal_region(graph: ControlFlowGraph, target: int,
                      forbidden: Set[int],
                      allow_pop_entry: bool = False) -> Optional[Set[int]]:
@@ -89,7 +96,7 @@ def _terminal_region(graph: ControlFlowGraph, target: int,
             if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
                 continue  # handler ownership is TryRegion's (#461)
             if edge.is_exit:
-                if edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE):
+                if _arm_exit(graph, edge):
                     exits = True
                 continue
             if edge.target_block is None:
@@ -97,8 +104,7 @@ def _terminal_region(graph: ControlFlowGraph, target: int,
             leaves = False
             work.append(edge.target_block)
         if leaves and not any(
-                edge.is_exit
-                and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
+                edge.is_exit and _arm_exit(graph, edge)
                 for edge in graph.outgoing_edges(identity)):
             return None  # a leaf that only re-raises is a handler wrapper
     if not exits or _cleanup_jump_out(graph, region):
@@ -181,7 +187,13 @@ def _pattern_terminal_region(graph: ControlFlowGraph, edge: BlockEdge,
             and target not in graph.later_line_jump_stub_blocks \
             and target not in graph.threaded_tail_blocks \
             and len(graph.blocks[target].successors) == 1:
-        return _pattern_shared_arm(graph, target, forbidden, post_loop)
+        chained = any(parent in graph.comparison_chain_blocks
+                      and _branch_line(graph, parent) == _branch_line(graph, source)
+                      for parent in graph.blocks[source].predecessors)
+        region = _terminal_region(graph, graph.blocks[target].successors[0],
+                                  forbidden | {target}) if chained else None
+        return region | {target} if region is not None else _pattern_shared_arm(
+            graph, target, forbidden, post_loop)
     if target in graph.pop_stub_blocks \
             and source in graph.guard_only_blocks \
             and not graph.blocks[target].successors \
@@ -385,6 +397,12 @@ def _terminal_skip(graph: ControlFlowGraph, edge: BlockEdge,
     # head-marker target carries the break statement's own
     # marker before the tail copy, where a return arm's block
     # starts with the return expression.
+    if not ctx.post_loop and edge.source_block in graph.head_marker_blocks \
+            and any(item.exit_kind is ExitKind.RAISE
+                    for item in graph.outgoing_edges(edge.target_block)) \
+            and len(graph.blocks[edge.target_block].offsets) > 3 \
+            and edge.target_block not in graph.head_marker_blocks:
+        return False
     return not ctx.post_loop or edge.target_block in ctx.post_loop \
         or edge.target_block in graph.head_marker_blocks
 

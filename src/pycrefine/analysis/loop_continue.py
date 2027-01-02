@@ -17,7 +17,7 @@ from typing import AbstractSet, Dict, List, Optional, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind
-from .loop_dag import (_branch_targets, _ternary_arm_stub,
+from .loop_dag import (_branch_line, _branch_targets, _ternary_arm_stub,
                        _ternary_join_witness)
 from .loop_shape import (_LoopShape, _copy_entries, _join_stub_chain,
                          _reachable_from)
@@ -114,12 +114,13 @@ def _entry_guarded(graph: ControlFlowGraph, entries: Set[int], identity: int,
             continue
         edge = frame.edges[frame.index]
         frame.index += 1
+        source = edge.source_block
+        # Iterator exhaustion enters shared cleanup.
+        if source is None or source in graph.for_iter_blocks:
+            return False, False
         if edge.polarity is not None:
             frame.guarded = True
             continue
-        source = edge.source_block
-        if source is None:
-            return False, False
         stub = len(graph.blocks[source].offsets) <= 2 \
             and graph.blocks[source].successors == (frame.identity,)
         if not stub and source not in entries:
@@ -786,19 +787,10 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
                  closing: Optional[BlockEdge]) -> bool:
     """Whether a back-edge is an explicit continue rather than body-end flow.
 
-    An explicit ``continue`` under a guard jumps back from a bare jump
-    stub, from the duplicated ``finally``/``with`` cleanup copy the guard
-    branches straight to, or from an inline cleanup chain at the end of
-    the guard arm (``with`` layers inside the arm, then ``continue``);
-    in each case the guard's other branch reaches remaining body work
-    the continue skips. Body-end flow has no such remaining work: the
-    guard stub beside a terminal return arm, and the cleanup copies of
-    that arm jumping back however many layers deep, are closing flow.
-    Branch-end arm blocks carrying body code (an assignment arm, a call
-    arm) are not continue stubs. A conditional back-edge is a guard the
-    compiler lowered straight to the header; it is a continue only where
-    the dead jump stub the threading left behind names an else-arm
-    ``continue`` with remaining work after it (the SETUP layout).
+    A guard's continue stub can be a bare jump, a duplicated cleanup
+    copy or an inline cleanup chain. Its other branch reaches work it
+    skips. A conditional back-edge needs a dead jump stub to identify
+    the threaded else-arm continue on SETUP layouts.
     """
     graph, body, header, shape = ctx.graph, ctx.body, ctx.header, ctx.shape
     source = edge.source_block
@@ -864,6 +856,15 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
             and _else_clause_arm(ctx, guard, arm, other)
             for guard, arm, other in alternatives):
         work_arm = True
+    # Short closing branches in or after shared protected code can
+    # carry the guard's line, even when the sibling arm does work.
+    jump_line = graph.jump_lines[source] if source < len(graph.jump_lines) else None
+    protected_header = header in graph.head_marker_blocks and any(
+        interval.start == graph.blocks[header].start_offset for interval in graph.intervals)
+    branch_end_stub = not explicit_stub and stub and jump_line is not None and any(
+        arm == source and _branch_line(graph, guard) == jump_line
+        and (protected_header or (ctx.child_blocks and guard in ctx.copy_blocks))
+        for guard, arm, _other in alternatives)
     if _bare_continue_after_child(ctx, source, alternatives,
                                   explicit_stub, stub):
         return True
@@ -871,7 +872,7 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     branch_end_arm = not (copy or stub or work_arm) and any(
         arm == source for _guard, arm, _other in alternatives)
     cleanup_stub = source in graph.cleanup_blocks and not copy
-    if not stub_like or cleanup_stub \
+    if not stub_like or cleanup_stub or branch_end_stub or source in ctx.child_blocks \
             or _ternary_arm_stub(graph, source, alternatives) \
             or not alternatives or branch_end_arm:
         return False  # not a continue stub, an inner loop's END_FOR

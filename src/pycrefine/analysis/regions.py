@@ -665,6 +665,31 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
          if edge.source_block is not None], set(headers))
         if by_header[header] else _synthesized_body(graph, header, dominators)
         for header in headers}
+    # Natural cores can include a child's entry without its terminal arms.
+    for header in reversed(headers):
+        body = bodies[header]
+        pending = (body & bodies.keys()) - {header}
+        if not pending:
+            continue
+        # An enclosing handler can put a sibling's header in the core.
+        # Require a normal-flow path through the core before widening it.
+        reachable = set()
+        work = [header]
+        while work:
+            block = work.pop()
+            if block in reachable:
+                continue
+            reachable.add(block)
+            work.extend(edge.target_block for edge in graph.outgoing_edges(block)
+                        if edge.target_block in body
+                        and edge.kind not in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP))
+        pending.intersection_update(reachable)
+        visited = {header}
+        while pending:
+            child = pending.pop()
+            visited.add(child)
+            body.update(bodies[child])
+            pending.update((bodies[child] & reachable & bodies.keys()) - visited)
     identity_of = {header: identity for identity, header in enumerate(headers)}
 
     def parent_of(header: int) -> Optional[int]:
