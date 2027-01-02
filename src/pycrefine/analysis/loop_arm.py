@@ -21,9 +21,9 @@ def _pure_exit_stub(graph: ControlFlowGraph, identity: int) -> bool:
     pop's block) is merge code, not a pure exit stub.
     """
     return len(graph.blocks[identity].offsets) <= 3 and any(
-        edge.source_block == identity and edge.is_exit
+        edge.is_exit
         and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
-        for edge in graph.edges)
+        for edge in graph.outgoing_edges(identity))
 
 
 def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
@@ -40,25 +40,26 @@ def _cleanup_jump_out(graph: ControlFlowGraph, region: Set[int]) -> bool:
     jumps do not reject the region.
     """
     interval_ends = {interval.end for interval in graph.intervals}
-    for edge in graph.edges:
-        if edge.source_block not in region or edge.target_block not in region:
-            continue
-        if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
-                or edge.target_block == edge.source_block + 1:
-            continue
-        target = edge.target_block
-        if graph.blocks[target].start_offset in interval_ends \
-                or _pure_exit_stub(graph, target):
-            continue  # the next cleanup copy, or the return/raise stub
-        predecessors = graph.blocks[target].predecessors
-        if len(predecessors) >= 2 and all(
-                predecessor in region for predecessor in predecessors) \
-                and target - 1 in predecessors:
-            continue  # a join of the arm's own branches (a ternary
-            # work arm joining at its store/return, sequentially
-            # after one arm), not the merge tail both cleanup arms
-            # jump to
-        return True
+    for identity in sorted(region):
+        for edge in graph.outgoing_edges(identity):
+            if edge.target_block not in region:
+                continue
+            if edge.kind is not EdgeKind.NORMAL or edge.polarity is not None \
+                    or edge.target_block == identity + 1:
+                continue
+            target = edge.target_block
+            if graph.blocks[target].start_offset in interval_ends \
+                    or _pure_exit_stub(graph, target):
+                continue  # the next cleanup copy, or the return/raise stub
+            predecessors = graph.blocks[target].predecessors
+            if len(predecessors) >= 2 and all(
+                    predecessor in region for predecessor in predecessors) \
+                    and target - 1 in predecessors:
+                continue  # a join of the arm's own branches (a ternary
+                # work arm joining at its store/return, sequentially
+                # after one arm), not the merge tail both cleanup arms
+                # jump to
+            return True
     return False
 
 
@@ -83,9 +84,7 @@ def _terminal_region(graph: ControlFlowGraph, target: int,
             return None
         region.add(identity)
         leaves = True
-        for edge in graph.edges:
-            if edge.source_block != identity:
-                continue
+        for edge in graph.outgoing_edges(identity):
             if edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
                 continue  # handler ownership is TryRegion's (#461)
             if edge.is_exit:
@@ -97,9 +96,9 @@ def _terminal_region(graph: ControlFlowGraph, target: int,
             leaves = False
             work.append(edge.target_block)
         if leaves and not any(
-                edge.source_block == identity and edge.is_exit
+                edge.is_exit
                 and edge.exit_kind in (ExitKind.RETURN, ExitKind.RAISE)
-                for edge in graph.edges):
+                for edge in graph.outgoing_edges(identity)):
             return None  # a leaf that only re-raises is a handler wrapper
     if not exits or _cleanup_jump_out(graph, region):
         return None
@@ -161,8 +160,7 @@ def _arm_block_targets(ctx: _ArmContext, identity: int,
     and stays outside; exception/cleanup transfers are ignored,
     handler ownership being claimed separately.
     """
-    outgoing = [edge for edge in ctx.graph.edges
-                if edge.source_block == identity]
+    outgoing = ctx.graph.outgoing_edges(identity)
     targets: List[int] = []
     merge = False
     leaves = True
@@ -221,8 +219,7 @@ def _break_arm_region(graph: ControlFlowGraph, target: int,
             continue
         if identity in forbidden or not graph.blocks[identity].reachable:
             return None
-        outgoing = [edge for edge in graph.edges
-                    if edge.source_block == identity]
+        outgoing = graph.outgoing_edges(identity)
         if identity in stubs and not graph.blocks[identity].successors \
                 and _terminal_exit(outgoing):
             # The break pop merged with the tail's return: the stub
@@ -243,9 +240,9 @@ def _break_arm_region(graph: ControlFlowGraph, target: int,
     protected = any(offset in interval_starts
                     for identity in region
                     for offset in graph.blocks[identity].offsets)
-    inner_loop = any(edge.source_block in region and edge.is_back
-                     and edge.target_block in region
-                     for edge in graph.edges)
+    inner_loop = any(edge.is_back and edge.target_block in region
+                     for identity in region
+                     for edge in graph.outgoing_edges(identity))
     if not (terminal or protected or inner_loop):
         return None
     if not merge and not (terminal and protected):
@@ -316,8 +313,7 @@ def _handler_break_copy(graph: ControlFlowGraph, edge: BlockEdge) -> bool:
         and target in graph.break_copy_blocks \
         and target in graph.pop_stub_blocks \
         and not graph.blocks[target].successors \
-        and _terminal_exit([outgoing for outgoing in graph.edges
-                            if outgoing.source_block == target])
+        and _terminal_exit(graph.outgoing_edges(target))
 
 
 def _sequential_break_copy(graph: ControlFlowGraph, edge: BlockEdge,
@@ -334,7 +330,6 @@ def _sequential_break_copy(graph: ControlFlowGraph, edge: BlockEdge,
         and edge.source_block in graph.pop_stub_blocks \
         and target in graph.pop_stub_blocks \
         and not graph.blocks[target].successors \
-        and _terminal_exit([outgoing for outgoing in graph.edges
-                            if outgoing.source_block == target]) \
+        and _terminal_exit(graph.outgoing_edges(target)) \
         and all(graph.blocks[target].start_offset
                 > graph.blocks[seed].start_offset for seed in seeds)

@@ -395,6 +395,25 @@ class TestDeterminismAndPurity(_CfgAssertions):
             graph.blocks[0].reachable = False  # type: ignore[misc]
 
 
+    def test_adjacency_index_matches_filtered_edge_scans(self):
+        # Outgoing/incoming buckets keep canonical edge order, so
+        # they return exactly what filtering ``edges`` by source or
+        # target returned; an identity outside the graph has no
+        # edges rather than wrapping or raising.
+        instrs, entries = _instrs(self.SOURCE)
+        graph = build_cfg(instrs, entries)
+        for block in graph.blocks:
+            self.assertEqual(
+                graph.outgoing_edges(block.identity),
+                tuple(edge for edge in graph.edges
+                      if edge.source_block == block.identity))
+            self.assertEqual(
+                graph.incoming_edges(block.identity),
+                tuple(edge for edge in graph.edges
+                      if edge.target_block == block.identity))
+        self.assertEqual(graph.outgoing_edges(len(graph.blocks)), ())
+        self.assertEqual(graph.incoming_edges(-1), ())
+
     def test_stub_blocks_name_cleanup_pop_and_jump_stubs(self):
         # Synthetic opnames/lines: a break threaded to a following return
         # (pop and return on different lines) is a pop stub; a return arm

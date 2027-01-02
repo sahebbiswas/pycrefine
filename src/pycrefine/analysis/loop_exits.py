@@ -102,6 +102,23 @@ def _outer_fallthrough(graph: ControlFlowGraph, header: int, target: int,
     return False
 
 
+def _is_fallthrough_target(ctx: _LoopContext, predecessors: Set[int],
+                           target: int, chain_only: bool) -> bool:
+    """Whether ``target`` is a fallthrough, not a guard arm/tail.
+
+    A same-line condition-chain block (``chain_only``) sources a
+    fallthrough only to the outer header; any other candidate
+    target inside the body span is a guard arm, and a dead break
+    stub's target is the break tail.
+    """
+    graph, header = ctx.graph, ctx.header
+    if _outer_fallthrough(graph, header, target, ctx.dominators):
+        return True
+    return not chain_only \
+        and not _inside_body_span(graph, header, target, ctx.body) \
+        and not _dead_break_stub(graph, target, {header} | predecessors)
+
+
 def _fallthrough_targets(graph: ControlFlowGraph, header: int,
                          body: Set[int],
                          dominators: Optional[Dict[int, Set[int]]] = None
@@ -123,18 +140,19 @@ def _fallthrough_targets(graph: ControlFlowGraph, header: int,
     # body entry, the body work merged into the header) and to its
     # fallthrough stub to the outer header; that second stub is what
     # separates it from a guard header.
+    header_edges = graph.outgoing_edges(header)
     guard_header = any(
-        edge.source_block == header and edge.target_block is not None
+        edge.target_block is not None
         and edge.polarity is not None
         and (edge.target_block == header
              or (edge.target_block in graph.jump_stub_blocks
                  and graph.blocks[edge.target_block].successors == (header,)))
-        for edge in graph.edges) and not any(
-        edge.source_block == header and edge.target_block is not None
+        for edge in header_edges) and not any(
+        edge.target_block is not None
         and edge.polarity is not None
         and edge.target_block not in body
         and _outer_fallthrough(graph, header, edge.target_block, dominators)
-        for edge in graph.edges)
+        for edge in header_edges)
     if not guard_header:
         # A compound ``or`` guard merged into the header branches
         # to its arm from the first block and back to the header
@@ -145,18 +163,18 @@ def _fallthrough_targets(graph: ControlFlowGraph, header: int,
         changed = True
         while changed:
             changed = False
-            for edge in graph.edges:
-                if edge.source_block in chain \
-                        and edge.target_block in graph.same_line_branch_blocks \
-                        and edge.target_block not in chain \
-                        and edge.polarity is not None:
-                    chain.add(edge.target_block)
-                    changed = True
+            for identity in sorted(chain):
+                for edge in graph.outgoing_edges(identity):
+                    if edge.target_block in graph.same_line_branch_blocks \
+                            and edge.target_block not in chain \
+                            and edge.polarity is not None:
+                        chain.add(edge.target_block)
+                        changed = True
         guard_header = any(
-            edge.source_block in chain - {header}
-            and edge.target_block == header
+            edge.target_block == header
             and edge.polarity is not None
-            for edge in graph.edges)
+            for identity in chain - {header}
+            for edge in graph.outgoing_edges(identity))
     if guard_header or header in graph.head_marker_blocks:
         return set()
     # An else-arm break/return guard merged into the header branches
@@ -164,30 +182,37 @@ def _fallthrough_targets(graph: ControlFlowGraph, header: int,
     # a break/return exit, not the fallthrough after the body. An
     # inner loop's fallthrough to the outer header sits before the
     # remaining body too, and is named by _outer_fallthrough instead.
-    return {edge.target_block for edge in graph.edges
-            if edge.polarity is not None
-            and edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL)
-            and edge.target_block is not None
-            and edge.target_block != header
-            and edge.target_block not in body
-            and (_outer_fallthrough(graph, header, edge.target_block,
-                                    dominators)
-                 or not _inside_body_span(graph, header, edge.target_block,
-                                          body))
-            and (_outer_fallthrough(graph, header, edge.target_block,
-                                    dominators)
-                 or not _dead_break_stub(
-                     graph, edge.target_block,
-                     {header} | {pred for pred in
-                                 graph.blocks[header].predecessors
-                                 if pred not in body}))
-            and (edge.source_block == header
-                 or (edge.source_block in graph.blocks[header].predecessors
-                     and edge.source_block not in body)
-                 or (edge.source_block in graph.same_line_branch_blocks
-                     and _outer_fallthrough(graph, header,
-                                            edge.target_block,
-                                            dominators)))}
+    # Only the header, a preheader predecessor outside the body, or
+    # a same-line condition-chain block can source a fallthrough, so
+    # only their outgoing edges are candidates: scanning every
+    # conditional edge in the function and running the body-span
+    # walk for each is cubic on sequential inner loops. The cheap
+    # source test comes first, and the per-target walks are cached
+    # within the call, as several candidate edges share a target.
+    predecessors = {pred for pred in graph.blocks[header].predecessors
+                    if pred not in body}
+    sources = {header} | predecessors \
+        | set(graph.same_line_branch_blocks)
+    eligible = {header} | predecessors
+    verdicts: Dict[Tuple[int, bool], bool] = {}
+    targets: Set[int] = set()
+    for source in sorted(sources):
+        for edge in graph.outgoing_edges(source):
+            target = edge.target_block
+            if edge.polarity is None \
+                    or edge.kind not in (EdgeKind.NORMAL,
+                                         EdgeKind.CONDITIONAL) \
+                    or target is None or target == header \
+                    or target in body:
+                continue
+            key = (target, source not in eligible)
+            if key not in verdicts:
+                verdicts[key] = _is_fallthrough_target(
+                    _LoopContext(graph, header, body, None, dominators),
+                    predecessors, target, key[1])
+            if verdicts[key]:
+                targets.add(target)
+    return targets
 
 
 
@@ -231,9 +256,8 @@ def _has_orelse(graph: ControlFlowGraph, header: int,
                 if identity in seen:
                     continue
                 seen.add(identity)
-                for edge in graph.edges:
-                    if edge.source_block != identity \
-                            or edge.target_block is None \
+                for edge in graph.outgoing_edges(identity):
+                    if edge.target_block is None \
                             or edge.kind in (EdgeKind.EXCEPTION,
                                              EdgeKind.CLEANUP):
                         continue  # the wrapper re-raise is not where the
@@ -327,7 +351,7 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
         [edge for edge in back_edges if not in_handler(edge.source_block)])
     ctx = _LoopContext(graph, header, body, shape, dominators,
                        _cleanup_copy_blocks(graph, body, shape),
-                       handler_entries)
+                       handler_entries, ctx.copy_entries)
     for edge in back_edges:
         if in_handler(edge.source_block):
             continue  # handler fallthrough jump back, not a continue statement
@@ -363,15 +387,17 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
                     and block.identity not in
                     graph.later_line_jump_stub_blocks
                     and block.successors == successors)
-    for edge in graph.edges:
-        if edge.source_block not in body or edge in back_edges:
-            continue  # back-edges are closing/continue flow, already
-            # classified above; an inner continue to a shared
-            # condition block outside the body is not also a break
-        classified = _classify_edge(ctx, edge, fallthrough_targets,
-                                    in_handler(edge.source_block))
-        if classified is not None:
-            exits.append(classified)
+    for identity in sorted(body):
+        for edge in graph.outgoing_edges(identity):
+            if edge in back_edges:
+                continue  # back-edges are closing/continue flow,
+                # already classified above; an inner continue to a
+                # shared condition block outside the body is not
+                # also a break
+            classified = _classify_edge(ctx, edge, fallthrough_targets,
+                                        in_handler(edge.source_block))
+            if classified is not None:
+                exits.append(classified)
     exits.sort(key=lambda exit_: (exit_.kind.value, exit_.source_block,
                                   -1 if exit_.target_block is None else exit_.target_block))
     return tuple(exits)

@@ -56,8 +56,8 @@ class _LoopShape:
 
 def _branch_targets(graph: ControlFlowGraph, identity: int) -> List[int]:
     """The two targets of a conditional branch and its companion edge."""
-    return [edge.target_block for edge in graph.edges
-            if edge.source_block == identity and edge.polarity is not None
+    return [edge.target_block for edge in graph.outgoing_edges(identity)
+            if edge.polarity is not None
             and edge.target_block is not None
             and edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL)]
 
@@ -91,9 +91,9 @@ def _normal_reachable(graph: ControlFlowGraph, start: int,
         if identity in seen or (identity in barriers and identity != start):
             continue
         seen.add(identity)
-        work.extend(edge.target_block for edge in graph.edges
-                    if edge.source_block == identity
-                    and edge.target_block is not None
+        work.extend(edge.target_block
+                    for edge in graph.outgoing_edges(identity)
+                    if edge.target_block is not None
                     and edge.kind in (EdgeKind.NORMAL,
                                       EdgeKind.CONDITIONAL))
     return seen
@@ -134,16 +134,14 @@ def _dead_break_stub(graph: ControlFlowGraph, target: int,
         for identity in graph.same_line_branch_blocks:
             if identity not in allowed and any(
                     edge.source_block in allowed
-                    and edge.target_block == identity
                     and edge.polarity is not None
-                    for edge in graph.edges):
+                    for edge in graph.incoming_edges(identity)):
                 allowed.add(identity)
                 changed = True
     return all(edge.source_block in allowed
                or graph.blocks[edge.source_block].start_offset > dead_offset
-               for edge in graph.edges
-               if edge.target_block == target
-               and edge.source_block is not None
+               for edge in graph.incoming_edges(target)
+               if edge.source_block is not None
                and graph.blocks[edge.source_block].reachable
                and edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL))
 
@@ -759,17 +757,19 @@ def _remaining_work_exit(graph: ControlFlowGraph, header: int, entry: int,
                          core: Set[int],
                          closing_sources: Set[int]) -> bool:
     """An exit from the entry core landing on outer remaining work."""
-    for edge in graph.edges:
-        if edge.source_block not in core or edge.target_block is None \
-                or edge.target_block in core \
-                or edge.target_block in (header, entry) \
-                or edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL):
-            continue
-        if graph.blocks[edge.target_block].successors == (header,):
-            continue  # the continue arm itself
-        if _normal_reachable(graph, edge.target_block,
-                             {header, entry}) & closing_sources:
-            return True
+    for identity in sorted(core):
+        for edge in graph.outgoing_edges(identity):
+            if edge.target_block is None \
+                    or edge.target_block in core \
+                    or edge.target_block in (header, entry) \
+                    or edge.kind not in (EdgeKind.NORMAL,
+                                          EdgeKind.CONDITIONAL):
+                continue
+            if graph.blocks[edge.target_block].successors == (header,):
+                continue  # the continue arm itself
+            if _normal_reachable(graph, edge.target_block,
+                                 {header, entry}) & closing_sources:
+                return True
     return False
 
 

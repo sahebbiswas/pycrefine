@@ -82,6 +82,31 @@ the outer loop's, not an inner ``break`` or loop ``else`` -- also
 where an inner ``with``/``try``/``finally`` splits that enclosing
 interval into fragments starting inside the inner body, every
 fragment sharing the handler target the enclosing fragment names.
+An inner ``else`` clause continuing the outer loop from inside
+such a wrapper keeps that ``continue`` where remaining outer work
+after (or inside) the wrapper is what its jump back skips and the
+inner ``break`` reaches through the wrapper cleanup -- bare, work
+before it, or under a guard, in a ``with``, ``finally`` or
+``except`` wrapper, nested wrappers and sequential children
+included, and under a ``while`` outer where that work merges into
+the duplicated condition block -- where a branching clause in the
+same wrapper falls through the cleanup to that work and stays
+closing flow. The same witness covers a ``return``/``raise`` tail
+inside the wrapper in place of that work, and a nested loop in
+the clause before its ``continue`` -- carrying its own ``break``,
+and work in its own ``else``, included -- whose fallthrough
+landing is the jump the remaining work names, however the cleanup
+splits that jump from any guard. A guard ``continue`` in the
+clause with work after it is named by its stub sitting before
+that work, which flows on to the merge the inner ``break``
+reaches: a tail ``continue`` merged with that landing is code
+the jump skips, where a branching clause closing the iteration
+branches to its merge stub after the work, or its work jumps
+straight back with nothing past it. With no ``break`` in the
+child there is no such witness -- the work after the clause is
+dead and may be optimised away -- so work before an explicit
+``continue`` there is named by the jump's own later line, and a
+bare one by that line on 3.12+ alone.
 A guard after a child loop is outer body code the same way: its
 work-before-``continue`` arm and its cleanup copy carry explicit
 jump evidence the child's exit landing chain stops at, a bare arm
@@ -177,7 +202,30 @@ sequential ``while`` then ``for`` on 3.9, and a nested rotated
 ``while`` whose inner condition is the outer body entry -- recover
 with merged or shifted identity (#540); ``else: pass`` with a break
 reads as no ``else`` on 3.9, where the clause optimises away entirely, and an
-``else`` that continues an outer loop reads as no ``else`` on every layout.
+``else`` that continues an outer loop reads as no ``else`` on some
+layouts. With no outer work after the inner loop for that
+``continue`` to skip, work before it still reads as a ``continue``
+on every layout, and a bare one on 3.12+, the jump carrying its
+own later line; the other spellings read as closing flow in a
+``for`` outer -- under a guard, in a ``with``, in a
+``try``/``except``, or through a ``finally`` cleanup copy, whose
+jump back is exactly the copy of a clause merely closing the
+iteration, branching clause, branching ``finally`` and guard in
+the clause included -- and under a ``while`` outer the rotated
+layout keeps that ``continue`` on 3.10-3.13 in each of those
+spellings and reads it as closing flow on 3.9 and 3.14/3.15, where
+a branching or ``finally``-pass closing clause invents no
+``continue`` on any layout. A wrapper around the inner loop with
+that ``else`` ``continue`` last inside it reads differently
+again: a ``with`` or ``finally`` wrapper keeps the ``continue``
+on every layout under either outer, where an ``except`` wrapper
+reads as closing flow under a ``for`` outer on every layout --
+a guard ``continue`` with work after it in the clause excepted,
+named by its stub before that work -- and under a ``while``
+outer keeps it only for a bare ``continue`` on 3.10-3.12, work
+before it on 3.10, and a guard on 3.10-3.13. A branching
+clause on an inner loop with no ``break`` exit reads the other way,
+as the guard-after-a-child ``continue`` its CFG also spells.
 Shapes with no reachable back-edge recover no loop (#541): an outer loop
 whose inner loop's ``else`` breaks out of it vanishes, only the inner loop
 recovering. Identity is claimed only for shapes tests assert on every layout.
@@ -190,7 +238,8 @@ as each region type lands; this layer asserts loops.
 """
 from collections import Counter
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import (AbstractSet, Dict, Iterator, List, Optional,
+                    Sequence, Set, Tuple)
 
 from .cfg import (BlockEdge, ControlFlowGraph, _can_reach_header,
                   _dominators, _reraise_only)
@@ -200,7 +249,7 @@ from .loop_arm import (_break_arm_entry, _break_arm_region,
                        _terminal_region, _terminal_skip)
 from .loop_child import (_HeaderEdges, _child_exit_blocks,
                          _share_inner_continue_edges)
-from .loop_continue import _LoopContext
+from .loop_continue import _LoopContext, _copy_entries
 from .loop_exits import (LoopExit, _claimed_handler_entries,
                          _classify_exits, _fallthrough_targets, _has_orelse)
 from .loop_shape import (_DagContext, _LoopShape, _branch_targets,
@@ -251,6 +300,13 @@ class RegionTree:
         return self.loops[identity]
 
 
+def _outgoing_from(graph: ControlFlowGraph,
+                   sources: AbstractSet[int]) -> Iterator[BlockEdge]:
+    """Outgoing edges of ``sources`` in block order, via the index."""
+    for identity in sorted(sources):
+        yield from graph.outgoing_edges(identity)
+
+
 def _handler_blocks(graph: ControlFlowGraph, header: int, body: Set[int],
                     dominators: Dict[int, Set[int]],
                     shape: Optional[_LoopShape] = None) -> Set[int]:
@@ -296,9 +352,9 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
             interval_ends.add(interval.end)
     candidates: Set[int] = set()
     exit_candidates: Set[int] = set()
-    for edge in graph.edges:
-        if edge.source_block not in handler_blocks \
-                or edge.target_block is None \
+    for edge in _outgoing_from(graph, handler_blocks):
+        assert edge.source_block is not None
+        if edge.target_block is None \
                 or edge.target_block in body \
                 or edge.target_block == header:
             continue
@@ -405,9 +461,8 @@ def _natural_body(graph: ControlFlowGraph, header: int,
         changed = True
         while changed:
             changed = False
-            for edge in graph.edges:
-                if edge.source_block not in body \
-                        or edge.target_block is None:
+            for edge in _outgoing_from(graph, body):
+                if edge.target_block is None:
                     continue
                 # A guarded arm branches to the terminal region; a
                 # return/raise through with/finally/try-else cleanup
@@ -420,7 +475,8 @@ def _natural_body(graph: ControlFlowGraph, header: int,
                 if _terminal_skip(graph, edge, arm_added,
                                   interval_starts, back_sources):
                     continue
-                if edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL) \
+                if edge.kind not in (EdgeKind.NORMAL,
+                                     EdgeKind.CONDITIONAL) \
                         or edge.target_block in body \
                         or edge.target_block in post_loop:
                     continue
@@ -452,7 +508,7 @@ def _natural_body(graph: ControlFlowGraph, header: int,
                if not graph.blocks[stub].reachable
                and graph.blocks[stub].successors == (header,)],
             default=-1)
-        for edge in graph.edges:
+        for edge in _outgoing_from(graph, body):
             if not _break_arm_entry(graph, edge, body, post_loop,
                                     boundary):
                 continue
@@ -641,15 +697,17 @@ def recover_loop_regions(graph: ControlFlowGraph) -> RegionTree:
         return identity_of[innermost]
 
     parents = {header: parent_of(header) for header in headers}
+    copy_entries = _copy_entries(graph)
     loops = []
     for header in headers:
         body = bodies[header]
         child_blocks = _child_exit_blocks(
             graph, header, body,
             {other: (bodies[other], shapes.get(other))
-             for other in headers})
+             for other in headers}, dominators)
         exits = _classify_exits(
-            _LoopContext(graph, header, body, shapes.get(header), dominators),
+            _LoopContext(graph, header, body, shapes.get(header),
+                         dominators, copy_entries=copy_entries),
             by_header[header], frozenset(child_blocks))
         has_orelse = _has_orelse(graph, header, exits, dominators)
         children = tuple(identity_of[other] for other in headers
@@ -773,7 +831,7 @@ def _exit_edge_matches(graph: ControlFlowGraph, loop: LoopRegion,
                        exit_: LoopExit) -> bool:
     """Whether the exit's edge is the graph edge it claims to be."""
     edge = exit_.edge
-    if edge not in graph.edges or edge.source_block != exit_.source_block:
+    if edge not in graph.outgoing_edges(exit_.source_block):
         return False
     if exit_.kind in (ExitKind.RETURN, ExitKind.RAISE, ExitKind.RERAISE):
         return edge.is_exit and edge.exit_kind is exit_.kind \
@@ -850,17 +908,65 @@ def _validate_shape_coverage(
     return problems, shape_back_edges
 
 
+def _validate_containment(tree: RegionTree) -> List[str]:
+    """Body containment agreeing with the parent links.
+
+    A loop's parent is its innermost strict container: a nested
+    loop listed as a root, or linked to a grandparent skipping the
+    loop that contains it, disagrees with its body however well
+    the links agree among themselves, and two loops with identical
+    bodies contain each other without either being the parent.
+    Bodies that overlap without nesting cross.
+    """
+    problems: List[str] = []
+    bodies = [set(loop.body_blocks) for loop in tree.loops]
+    by_body: Dict[AbstractSet[int], int] = {}
+    for loop, body in zip(tree.loops, bodies):
+        frozen = frozenset(body)
+        if frozen in by_body:
+            problems.append(
+                f"loops {by_body[frozen]} and {loop.identity}: "
+                "bodies are identical")
+        else:
+            by_body[frozen] = loop.identity
+        containers = [(other, other_body)
+                      for other, other_body in zip(tree.loops, bodies)
+                      if other is not loop
+                      and len(other_body) > len(body)
+                      and loop.header_block in other_body
+                      and body <= other_body]
+        expected = min(containers,
+                       key=lambda item: (len(item[1]),
+                                         item[0].identity))[0].identity \
+            if containers else None
+        if loop.parent != expected:
+            problems.append(
+                f"loop {loop.identity}: parent does not match "
+                "innermost containing loop")
+    for index, (first, first_body) in enumerate(zip(tree.loops, bodies)):
+        for second, second_body in zip(tree.loops[index + 1:],
+                                       bodies[index + 1:]):
+            if first_body & second_body and not (
+                    first_body <= second_body
+                    or second_body <= first_body):
+                problems.append(
+                    f"loops {first.identity} and {second.identity}: "
+                    "bodies cross")
+    return problems
+
+
 def validate_loop_regions(graph: ControlFlowGraph,
                           tree: RegionTree) -> Tuple[str, ...]:
     """Invariant violations in a recovered tree, empty when it is sound.
 
     Checks the #459 invariants this layer owns: headers and closing
     back-edges matching the CFG's loop shape, headers inside their
-    bodies, children contained in parents, sibling bodies disjoint
-    or properly nested, exits on the graph edge they claim,
-    parent/child links agreeing both ways, parent links acyclic,
-    and root traversal reaching every loop once. Violations are
-    reported, never silently repaired.
+    bodies, children contained in parents, each parent the
+    innermost loop containing its child (no identical bodies),
+    sibling bodies disjoint or properly nested, exits on the
+    graph edge they claim, parent/child links agreeing both ways,
+    parent links acyclic, and root traversal reaching every loop
+    once. Violations are reported, never silently repaired.
     """
     problems, shape_back_edges = _validate_shape_coverage(graph, tree)
     for index, loop in enumerate(tree.loops):
@@ -890,13 +996,5 @@ def validate_loop_regions(graph: ControlFlowGraph,
         work.extend(tree.loops[identity].children)
     if set(visited) != {loop.identity for loop in tree.loops}:
         problems.append("root traversal does not cover every loop")
-    for first in tree.loops:
-        for second in tree.loops:
-            if first.identity >= second.identity:
-                continue
-            overlap = set(first.body_blocks) & set(second.body_blocks)
-            if overlap and not (set(first.body_blocks) <= set(second.body_blocks)
-                                or set(second.body_blocks) <= set(first.body_blocks)):
-                problems.append(
-                    f"loops {first.identity} and {second.identity}: bodies cross")
+    problems.extend(_validate_containment(tree))
     return tuple(problems)

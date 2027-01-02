@@ -22,7 +22,7 @@ from .loop_shape import _LoopShape, _branch_targets, _reachable_from
 
 
 @dataclass(frozen=True)
-class _LoopContext:
+class _LoopContext:  # pylint: disable=too-many-instance-attributes
     """One loop's graph, header, body, shape and classification sets."""
 
     graph: ControlFlowGraph
@@ -32,43 +32,137 @@ class _LoopContext:
     dominators: Dict[int, Set[int]]
     copy_blocks: AbstractSet[int] = frozenset()
     handler_entries: AbstractSet[int] = frozenset()
+    # Cleanup-copy entries, shared across every loop of one
+    # recovery: they are a function of the graph alone, and
+    # recomputing them per back-edge made sequential child
+    # loops quadratic in their count.
+    copy_entries: Optional[Set[int]] = None
+
+
+@dataclass
+class _EntryFrame:
+    """One _entry_guarded walk frame: block, incoming edges, progress."""
+
+    identity: int
+    edges: List[BlockEdge]
+    index: int = 0
+    guarded: bool = False
+
+
+@dataclass
+class _ThroughFrame:
+    """One _through_entry walk frame: block, incoming edges, progress."""
+
+    identity: int
+    edges: List[BlockEdge]
+    index: int = 0
 
 
 def _incoming(graph: ControlFlowGraph, identity: int,
               kinds: Tuple[EdgeKind, ...]) -> List[BlockEdge]:
-    return [edge for edge in graph.edges
-            if edge.target_block == identity and edge.kind in kinds]
+    return [edge for edge in graph.incoming_edges(identity)
+            if edge.kind in kinds]
 
 
 def _entry_guarded(graph: ControlFlowGraph, entries: Set[int], identity: int,
                    visiting: Set[int]) -> Tuple[bool, bool]:
     """All paths into a copy entry come from a guard (through stubs and
-    earlier cleanup copies, for a continue through two layers)."""
-    if identity in visiting:
-        return False, False
-    edges = _incoming(graph, identity, (EdgeKind.NORMAL, EdgeKind.CONDITIONAL))
-    if not edges:
-        return False, False
-    guarded = False
-    for edge in edges:
+    earlier cleanup copies, for a continue through two layers).
+
+    Iterative: a sequential body can chain copy entries and stubs
+    through hundreds of earlier loops, past the recursion limit.
+    A finished frame reports ``(ok, guarded)`` to its parent, and
+    a failure unwinds the whole walk at once, as the recursive
+    form did.
+    """
+    stack: List[_EntryFrame] = []
+    result: Optional[Tuple[bool, bool]] = None
+    current: Optional[int] = identity
+    while True:
+        if current is not None:
+            if current in visiting:
+                return False, False
+            edges = _incoming(graph, current,
+                              (EdgeKind.NORMAL, EdgeKind.CONDITIONAL))
+            if not edges:
+                return False, False
+            visiting.add(current)
+            stack.append(_EntryFrame(current, edges))
+            current = None
+            continue
+        frame = stack[-1]
+        if result is not None:
+            ok, guarded_there = result
+            result = None
+            if not ok:
+                return False, False
+            frame.guarded = frame.guarded or guarded_there
+        if frame.index >= len(frame.edges):
+            visiting.discard(frame.identity)
+            result = (True, frame.guarded)
+            stack.pop()
+            if not stack:
+                return result
+            current = None
+            continue
+        edge = frame.edges[frame.index]
+        frame.index += 1
         if edge.polarity is not None:
-            guarded = True
+            frame.guarded = True
             continue
         source = edge.source_block
         if source is None:
             return False, False
         stub = len(graph.blocks[source].offsets) <= 2 \
-            and graph.blocks[source].successors == (identity,)
+            and graph.blocks[source].successors == (frame.identity,)
         if not stub and source not in entries:
             return False, False
-        # A stub's own incoming is checked the same way; an earlier copy
-        # must itself be guard-entered.
-        ok, guarded_there = _entry_guarded(graph, entries, source,
-                                           visiting | {identity})
-        if not ok:
-            return False, False
-        guarded = guarded or guarded_there
-    return True, guarded
+        # A stub's own incoming is checked the same way; an earlier
+        # copy must itself be guard-entered.
+        current = source
+
+
+@dataclass
+class _ThroughWalk:
+    """State of one _through_entry predecessor walk."""
+
+    graph: ControlFlowGraph
+    entries: Set[int]
+    visiting: Set[int]
+    memo: Dict[int, bool]
+    stack: List[_ThroughFrame]
+
+
+def _enter_through_block(walk: _ThroughWalk,
+                         current: int) -> Optional[bool]:
+    """Begin evaluating ``current``; its result, or ``None`` to walk.
+
+    A memoised block, a guard-entered copy entry and a block
+    already being evaluated (a cycle avoiding an entry) are
+    decided at once; anything else pushes a predecessor frame.
+    An entry that is not guard-entered is a later cleanup layer
+    entered from an earlier copy's descendant blocks, so the
+    walk continues back to the entry the guard branches to.
+    Exception/cleanup transfers count as predecessors: a try
+    inside the finally copy reaches its handler by transfer, and
+    that handler is copy code when the protected block is.
+    """
+    if current in walk.memo:
+        return walk.memo[current]
+    if current in walk.entries:
+        ok, guarded = _entry_guarded(walk.graph, walk.entries,
+                                     current, set())
+        if ok and guarded:
+            walk.memo[current] = True
+            return True
+    if current in walk.visiting:
+        return False
+    edges = _incoming(walk.graph, current,
+                      (EdgeKind.NORMAL, EdgeKind.CONDITIONAL,
+                       EdgeKind.EXCEPTION, EdgeKind.CLEANUP))
+    walk.visiting.add(current)
+    walk.stack.append(_ThroughFrame(current, edges))
+    return None
 
 
 def _through_entry(graph: ControlFlowGraph, entries: Set[int], identity: int,
@@ -83,42 +177,76 @@ def _through_entry(graph: ControlFlowGraph, entries: Set[int], identity: int,
     guard-entered entry fails, as it did unmemoised: a block whose
     evaluation reaches a block already being evaluated has a path
     that loops without passing an entry, and that failure is the
-    block's own result, so memoising it is sound.
+    block's own result, so memoising it is sound. Iterative, with
+    the visiting set mutated rather than copied per predecessor:
+    sequential loops chain predecessors through every earlier
+    loop, so recursion (and copying the visiting set at each
+    step) made recovery fail or crawl on long bodies. Evaluation
+    order and short-circuiting match the recursive form, so the
+    memoised results are the same.
     """
     if memo is None:
         memo = {}
-    if identity in memo:
-        return memo[identity]
-    if identity in entries:
-        ok, guarded = _entry_guarded(graph, entries, identity, set())
-        if ok and guarded:
-            memo[identity] = True
-            return True
-        # Otherwise this entry is a later cleanup layer entered from an
-        # earlier copy's descendant blocks; keep walking back to the entry
-        # the guard branches to.
-    if identity in visiting:
-        return False
-    # Exception/cleanup transfers count here: a try inside the finally copy
-    # reaches its handler by transfer, and that handler is copy code when
-    # the protected block is.
-    edges = _incoming(graph, identity,
-                      (EdgeKind.NORMAL, EdgeKind.CONDITIONAL,
-                       EdgeKind.EXCEPTION, EdgeKind.CLEANUP))
-    result = bool(edges) and all(
-        edge.source_block is not None
-        # Every predecessor must itself be copy code: a guard branch
-        # straight here fails because the guard block is not, while a
-        # conditional inside the copy (a conditional finally body, a
-        # handler match) branches from copy code and stays copy code.
-        and _through_entry(graph, entries, edge.source_block,
-                           visiting | {identity}, memo)
-        for edge in edges)
-    memo[identity] = result
-    return result
+    walk = _ThroughWalk(graph, entries, visiting, memo, [])
+    stack = walk.stack
+    result: Optional[bool] = None
+    current: Optional[int] = identity
+    while True:
+        if current is not None:
+            result = _enter_through_block(walk, current)
+            current = None
+            if result is not None and not stack:
+                return result
+            continue
+        frame = stack[-1]
+        if result is not None and not result:
+            # A predecessor failed: this block fails without
+            # evaluating its remaining predecessors.
+            memo[frame.identity] = False
+            visiting.discard(frame.identity)
+            stack.pop()
+            if not stack:
+                return False
+            continue
+        result = None
+        if frame.index >= len(frame.edges):
+            # Every predecessor passed; no predecessors at all
+            # fails, as the recursive form's ``bool(edges)`` did.
+            outcome = bool(frame.edges)
+            memo[frame.identity] = outcome
+            visiting.discard(frame.identity)
+            stack.pop()
+            result = outcome
+            if not stack:
+                return result
+            continue
+        edge = frame.edges[frame.index]
+        frame.index += 1
+        if edge.source_block is None:
+            memo[frame.identity] = False
+            visiting.discard(frame.identity)
+            stack.pop()
+            result = False
+            if not stack:
+                return False
+            continue
+        # Every predecessor must itself be copy code: a guard
+        # branch straight here fails because the guard block is
+        # not, while a conditional inside the copy (a conditional
+        # finally body, a handler match) branches from copy code
+        # and stays copy code.
+        current = edge.source_block
 
 
-def _guarded_cleanup_copy(graph: ControlFlowGraph, source_block: int) -> bool:
+def _copy_entries(graph: ControlFlowGraph) -> Set[int]:
+    """Cleanup-copy entry blocks: those starting at an interval end."""
+    interval_ends = {interval.end for interval in graph.intervals}
+    return {block.identity for block in graph.blocks
+            if block.start_offset in interval_ends}
+
+
+def _guarded_cleanup_copy(graph: ControlFlowGraph, source_block: int,
+                          entries: Optional[Set[int]] = None) -> bool:
     """Whether ``source_block`` is a cleanup copy a guard branches straight to.
 
     A ``continue`` through ``finally``/``with`` cleanup jumps back from the
@@ -130,9 +258,8 @@ def _guarded_cleanup_copy(graph: ControlFlowGraph, source_block: int) -> bool:
     code starts inside its interval, and the shared cleanup copy both arms
     flow into is entered from body code, not from a guard.
     """
-    interval_ends = {interval.end for interval in graph.intervals}
-    entries = {block.identity for block in graph.blocks
-               if block.start_offset in interval_ends}
+    if entries is None:
+        entries = _copy_entries(graph)
     return _through_entry(graph, entries, source_block, set())
 
 def _cleanup_copy_blocks(graph: ControlFlowGraph, body: Set[int],
@@ -153,9 +280,8 @@ def _cleanup_copy_blocks(graph: ControlFlowGraph, body: Set[int],
     work = list(copy_blocks)
     while work:
         identity = work.pop()
-        for edge in graph.edges:
-            if edge.source_block == identity \
-                    and edge.target_block in body - excluded \
+        for edge in graph.outgoing_edges(identity):
+            if edge.target_block in body - excluded \
                     and edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL) \
                     and graph.blocks[edge.target_block].start_offset \
                     > graph.blocks[identity].start_offset \
@@ -203,7 +329,17 @@ def _is_work_block(ctx: _LoopContext, identity: int, other: int,
     if shape is not None:
         excluded |= set(shape.condition_blocks)
         if identity != other:
-            excluded |= set(shape.duplicated_blocks) | set(ctx.copy_blocks)
+            # A duplicated condition carrying remaining work merged
+            # before it (``h()`` then the condition re-test, one
+            # block) is that work: its operand lines step back to
+            # the loop line, so it is not guard-only, or it is a
+            # work branch. A pure duplicated condition is
+            # guard-only with no work branch and stays excluded,
+            # so the condition alone is never the witness.
+            excluded |= {block for block in shape.duplicated_blocks
+                         if block in graph.guard_only_blocks
+                         and block not in graph.work_branch_blocks}
+            excluded |= set(ctx.copy_blocks)
     dominated = ctx.dominators.get(identity, ())
     if identity in excluded or (arm is not None and arm in dominated) \
             or any(entry in dominated for entry in ctx.handler_entries):
@@ -232,12 +368,37 @@ def _normally_reaches(ctx: _LoopContext, start: int, target: int,
         if identity in seen or identity == ctx.header:
             continue
         seen.add(identity)
-        work.extend(edge.target_block for edge in ctx.graph.edges
-                    if edge.source_block == identity
-                    and edge.target_block is not None
+        work.extend(edge.target_block
+                    for edge in ctx.graph.outgoing_edges(identity)
+                    if edge.target_block is not None
                     and (edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL)
                          or (allow_back and edge.kind is EdgeKind.BACK)))
     return False
+
+
+def _normally_reaching(ctx: _LoopContext, target: int) -> Set[int]:
+    """Blocks reaching ``target`` by normal flow, header not passed.
+
+    The reverse walk of :func:`_normally_reaches`, computed once
+    for every guard alternative of one jumping block: a body of
+    sequential guarded ``continue`` arms has an alternative per
+    earlier guard, and walking forward from each arm to the stub
+    is cubic in their count.
+    """
+    seen = {target}
+    work = [target]
+    while work:
+        identity = work.pop()
+        for edge in ctx.graph.incoming_edges(identity):
+            source = edge.source_block
+            if source is None or source in seen \
+                    or source == ctx.header \
+                    or edge.kind not in (EdgeKind.NORMAL,
+                                         EdgeKind.CONDITIONAL):
+                continue
+            seen.add(source)
+            work.append(source)
+    return seen
 
 
 def _reaches_header_flow(ctx: _LoopContext, start: int) -> bool:
@@ -256,8 +417,8 @@ def _reaches_header_flow(ctx: _LoopContext, start: int) -> bool:
         if identity in seen or identity not in body:
             continue
         seen.add(identity)
-        for edge in graph.edges:
-            if edge.source_block != identity or edge.target_block is None \
+        for edge in graph.outgoing_edges(identity):
+            if edge.target_block is None \
                     or edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
                 continue
             if edge.target_block == header or (shape is not None and (
@@ -299,8 +460,8 @@ def _reaches_remaining_work(ctx: _LoopContext, other: int,
         if identity in seen:
             continue
         seen.add(identity)
-        for edge in graph.edges:
-            if edge.source_block != identity or edge.target_block is None \
+        for edge in graph.outgoing_edges(identity):
+            if edge.target_block is None \
                     or edge.kind in (EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
                 continue
             if edge.target_block == header or (shape is not None and (
@@ -348,8 +509,8 @@ def _terminal_only(ctx: _LoopContext, other: int) -> bool:
         identity in body and identity not in ctx.copy_blocks
         and identity not in graph.jump_stub_blocks
         and identity not in graph.pop_stub_blocks
-        and any(edge.source_block == identity and edge.is_back
-                and edge.target_block == header for edge in graph.edges)
+        and any(edge.is_back and edge.target_block == header
+                for edge in graph.outgoing_edges(identity))
         for identity in reachable)
 
 
@@ -386,9 +547,9 @@ def _conditional_continue(ctx: _LoopContext, source: int) -> bool:
                 continue
             seen.add(identity)
             work.extend(
-                successor.target_block for successor in ctx.graph.edges
-                if successor.source_block == identity
-                and successor.target_block is not None
+                successor.target_block
+                for successor in ctx.graph.outgoing_edges(identity)
+                if successor.target_block is not None
                 and successor.kind in (EdgeKind.NORMAL,
                                        EdgeKind.CONDITIONAL))
         if any(identity in ctx.body and identity != other
@@ -469,9 +630,9 @@ def _else_clause_arm(ctx: _LoopContext, guard: int, arm: int,
                 _normally_reaches(ctx, target, other, allow_back=True)
                 for target in targets if target != arm)):
             return True
-        work.extend(edge.target_block for edge in ctx.graph.edges
-                    if edge.source_block == identity
-                    and edge.target_block is not None
+        work.extend(edge.target_block
+                    for edge in ctx.graph.outgoing_edges(identity)
+                    if edge.target_block is not None
                     and edge.kind in (EdgeKind.NORMAL,
                                       EdgeKind.CONDITIONAL,
                                       EdgeKind.BACK))
@@ -506,7 +667,7 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
         return False  # not a back-edge, or the duplicated condition's
         # closing jump
 
-    copy = _guarded_cleanup_copy(graph, source)
+    copy = _guarded_cleanup_copy(graph, source, ctx.copy_entries)
     cleanup_chain = source in ctx.copy_blocks
     stub = source in graph.jump_stub_blocks \
         or len(graph.blocks[source].offsets) <= 2
@@ -527,9 +688,10 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     # terminal arm's cleanup copies jump back only on the
     # suppressed-exception path, and the work on the guard's other
     # branch (an else arm) is not work a continue skips.
+    reaching = _normally_reaching(ctx, source)
     alternatives = [alternative for alternative in
                     _guard_alternatives(graph, source, body, ctx.dominators)
-                    if _normally_reaches(ctx, alternative[1], source)]
+                    if alternative[1] in reaching]
     # An inner ``else`` arm jumping straight back while the inner
     # break reaches remaining work is a continue however the arm
     # is spelled: work before a one-line cleanup copy

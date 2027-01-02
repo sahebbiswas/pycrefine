@@ -2,90 +2,79 @@
 
 The graph is built from :func:`~pycrefine.analysis.evidence.extract_evidence` output, so
 every supported layout (3.9/3.10 ``SETUP_*`` blocks, 3.11+ exception tables, 3.14/3.15
-cold handlers) yields the same block/edge vocabulary. Basic blocks start at leaders:
-the entry instruction, every in-stream jump or handler target, the fallthrough
-after a conditional, unconditional or exit transfer, and in-stream protected
-interval boundaries (start and end). That no block spans protected and unprotected
-code is a property of extraction-supplied evidence, whose boundaries fall on
-instruction offsets (or past the stream): a boundary between instructions names no
-leader offset, so it lies inside its containing block instead of splitting it.
-Block edges carry the evidence edge they came from -- kind, polarity, exit kind,
-interval identity and back-edge flag -- unchanged. ``cleanup_blocks``, ``pop_stub_blocks`` and ``jump_stub_blocks`` name
-the blocks holding only loop-exit / stack cleanup (``END_FOR`` and its
-iterator pop, or pops alone) plus at most a jump, or a bare jump alone: the one
-place the graph records opcodes, because those stubs and a short loop-``else``
-body or a return arm are the same CFG shape, so region recovery cannot tell
-them apart from edges alone. A pop stub is how a ``break`` (iterator pop) or a
-handler exit (``POP_EXCEPT``) leaves. A return arm in a ``for`` loop pops the
-iterator too, so a pop-then-code block is a pop stub only when the code after
-the pop starts on a later line than the pop: that is a break threaded straight
-to the following tail (a bare ``return``, or a semicolon tail such as
-``k(); return 2`` merged into the pop's block), not a return written in the
-loop, whose pop and return share a line. Work before the ``break`` in its arm
-(``g(); break``, ``y = 1`` then ``break``) merges into the same block, so the
-pop need not start the block: then the pop must be break-like (a run of
-pops, a pop on a later line than the work, or a pop after a store, where an
-expression statement's pop follows its call on the call's line) and any code
-after it must start at least two lines later, the loop-``else`` clause
-sitting between the break and the tail. A pop that does not
-start its line (``if x: break``) takes the line of the most recent line start
-in offset order, which is the break's line. A pop-then-code block entered by plain
-fallthrough is not a pop stub: that is a return arm whose pop is attributed
-to an enclosing ``else:``/``finally:`` line (a try/else return), where a
-threaded break is entered from its guard branch; a pop-then-code join
-entered both by fallthrough from one arm of branching work and by a
-branch from the other (``if g(): h()`` then ``break``) is that break's
-join, not a return arm. ``explicit_jump_blocks`` name blocks whose
-final jump starts on a later line than the work before it: an explicit
-``continue``/``break`` written after arm work (``g()`` then
-``continue``), where the same CFG with the jump on the work's line is
-an ``if``/``else`` arm reaching the body end, so edges alone cannot
-tell a work-before-continue arm from a branch-end arm.
-``cleanup_jump_blocks`` name blocks carrying statement markers
-(``NOP``/``SETUP_*``/``POP_BLOCK``) on at least two distinct lines
-before cleanup work and a final jump: an inline ``finally`` copy of
-a ``continue``/``break`` arm, marked for both the ``try`` and the
-exit inside it, where a closing work block holds no such markers. ``threaded_tail_blocks`` name
-branch targets whose first real instruction starts at least two
-lines after the guard: a ``break`` guard threaded straight to the
-tail after the loop (the break statement sits between guard and
-tail), where a return arm starts on the line after its guard. A
-final break guard whose arm is only the break's ``NOP`` marker
-falling into that tail is named on the tail's line the same way.
-``guard_only_blocks`` name branch blocks whose operand lines never
-go backwards: a guard/condition (with any loop-target store before
-it), where a rotated ``while``'s body-entry block holds body work
-before its duplicated condition, whose operand line goes back to
-the loop line. The branch jump itself is not counted: a compound
-guard spelled over several lines (``if (c`` / ``and c):``) carries
-the statement's opening line on its jump, behind the second
-operand's line, and is still only a guard. ``head_marker_blocks`` name blocks starting with a
-statement marker (``NOP``/``SETUP_LOOP``) on an earlier line than the
-code after it: a ``while True`` head merged with its first guard,
-where a genuine condition block starts with the condition itself, so
-an else-arm ``break`` guard threaded straight to the tail is not a
-condition whose fallthrough is that tail. ``same_line_branch_blocks``
-name branch blocks entered from a branch on the same line: the next
-block of one compound guard/condition statement, where a guard after
-a genuine condition branches on a later line, so a compound else-arm
-``break`` guard is one guard chain, not a condition plus a guard.
-``later_line_jump_stub_blocks`` name jump stubs whose jump starts on
-a later line than every guard branch reaching them: an explicit
-``continue`` stub, where the body-end stub beside a guard chain whose
-arm exits carries the guard's own line. ``work_branch_blocks`` name
-branch blocks holding a statement on an earlier line than the branch:
-work merged before a guard, where a pure guard/condition block holds
-only its own statement.
+cold handlers) yields the same block/edge vocabulary. Basic blocks start at leaders: the
+entry instruction, every in-stream jump or handler target, the fallthrough after a
+conditional, unconditional or exit transfer, and in-stream protected interval boundaries
+(start and end). That no block spans protected and unprotected code is a property of
+extraction-supplied evidence, whose boundaries fall on instruction offsets (or past the
+stream): a boundary between instructions names no leader offset, so it lies inside its
+containing block instead of splitting it. Block edges carry the evidence edge they came
+from -- kind, polarity, exit kind, interval identity and back-edge flag -- unchanged.
+``cleanup_blocks``, ``pop_stub_blocks`` and ``jump_stub_blocks`` name the blocks holding
+only loop-exit / stack cleanup (``END_FOR`` and its iterator pop, or pops alone) plus at
+most a jump, or a bare jump alone: the one place the graph records opcodes, because
+those stubs and a short loop-``else`` body or a return arm are the same CFG shape, so
+region recovery cannot tell them apart from edges alone. A pop stub is how a ``break``
+(iterator pop) or a handler exit (``POP_EXCEPT``) leaves. A return arm in a ``for`` loop
+pops the iterator too, so a pop-then-code block is a pop stub only when the code after
+the pop starts on a later line than the pop: that is a break threaded straight to the
+following tail (a bare ``return``, or a semicolon tail such as ``k(); return 2`` merged
+into the pop's block), not a return written in the loop, whose pop and return share a
+line. Work before the ``break`` in its arm (``g(); break``, ``y = 1`` then ``break``)
+merges into the same block, so the pop need not start the block: then the pop must be
+break-like (a run of pops, a pop on a later line than the work, or a pop after a store,
+where an expression statement's pop follows its call on the call's line) and any code
+after it must start at least two lines later, the loop-``else`` clause sitting between
+the break and the tail. A pop that does not start its line (``if x: break``) takes the
+line of the most recent line start in offset order, which is the break's line. A
+pop-then-code block entered by plain fallthrough is not a pop stub: that is a return arm
+whose pop is attributed to an enclosing ``else:``/``finally:`` line (a try/else return),
+where a threaded break is entered from its guard branch; a pop-then-code join entered
+both by fallthrough from one arm of branching work and by a branch from the other (``if
+g(): h()`` then ``break``) is that break's join, not a return arm.
+``explicit_jump_blocks`` name blocks whose final jump starts on a later line than the
+work before it: an explicit ``continue``/``break`` written after arm work (``g()`` then
+``continue``), where the same CFG with the jump on the work's line is an ``if``/``else``
+arm reaching the body end, so edges alone cannot tell a work-before-continue arm from a
+branch-end arm. ``cleanup_jump_blocks`` name blocks carrying statement markers
+(``NOP``/``SETUP_*``/``POP_BLOCK``) on at least two distinct lines before cleanup work
+and a final jump: an inline ``finally`` copy of a ``continue``/``break`` arm, marked for
+both the ``try`` and the exit inside it, where a closing work block holds no such
+markers. ``threaded_tail_blocks`` name branch targets whose first real instruction
+starts at least two lines after the guard: a ``break`` guard threaded straight to the
+tail after the loop (the break statement sits between guard and tail), where a return
+arm starts on the line after its guard. A final break guard whose arm is only the
+break's ``NOP`` marker falling into that tail is named on the tail's line the same way.
+``guard_only_blocks`` name branch blocks whose operand lines never go backwards: a
+guard/condition (with any loop-target store before it), where a rotated ``while``'s
+body-entry block holds body work before its duplicated condition, whose operand line
+goes back to the loop line. The branch jump itself is not counted: a compound guard
+spelled over several lines (``if (c`` / ``and c):``) carries the statement's opening
+line on its jump, behind the second operand's line, and is still only a guard.
+``head_marker_blocks`` name blocks starting with a statement marker
+(``NOP``/``SETUP_LOOP``) on an earlier line than the code after it: a ``while True``
+head merged with its first guard, where a genuine condition block starts with the
+condition itself, so an else-arm ``break`` guard threaded straight to the tail is not a
+condition whose fallthrough is that tail. ``same_line_branch_blocks`` name branch blocks
+entered from a branch on the same line: the next block of one compound guard/condition
+statement, where a guard after a genuine condition branches on a later line, so a
+compound else-arm ``break`` guard is one guard chain, not a condition plus a guard.
+``later_line_jump_stub_blocks`` name jump stubs whose jump starts on a later line than
+every guard branch reaching them: an explicit ``continue`` stub, where the body-end stub
+beside a guard chain whose arm exits carries the guard's own line.
+``work_branch_blocks`` name branch blocks holding a statement on an earlier line than
+the branch: work merged before a guard, where a pure guard/condition block holds only
+its own statement.
 
 This module assigns no semantic region ownership. Whether a jump is a ``break`` or a
 ``continue``, and which handler section belongs to which try, is #459's job, performed
 from this graph and the evidence under it; accordingly no ``ExitKind.BREAK`` or
-``ExitKind.CONTINUE`` is invented here. Nothing consumes the graph yet, so no
-decompiler output changes. Shadow is not permanent by default: heuristic retirement
-is the success criterion (#117 section 9) -- when region recovery (#459) consumes
-this graph for a construct, the heuristic that construct previously relied on
-(handler classification windows, merge-label and suppression sets) is deleted in the
-same change, not merely re-hosted behind the graph.
+``ExitKind.CONTINUE`` is invented here. Nothing consumes the graph yet, so no decompiler
+output changes. Shadow is not permanent by default: heuristic retirement is the success
+criterion (#117 section 9) -- when region recovery (#459) consumes this graph for a
+construct, the heuristic that construct previously relied on (handler classification
+windows, merge-label and suppression sets) is deleted in the same change, not merely
+re-hosted behind the graph.
 
 Reachability is as written: dead handler copies the compiler emitted are reported
 unreachable rather than dropped. An exception/cleanup transfer is modelled once per
@@ -94,13 +83,13 @@ protected instruction. An exit edge (target ``None``) and an edge whose target l
 outside the instruction stream are recorded with no target block; they contribute no
 successor. For instructions at distinct offsets, input order does not matter:
 instructions are read by offset and edges and intervals are canonicalised (intervals
-into identity order, not offset order), so the debug dump is deterministic.
-Instructions sharing an offset keep their relative order into extraction under
-:func:`build_cfg`; :func:`cfg_from_evidence` reads offsets only, so duplicates there
-collapse to the one offset.
+into identity order, not offset order), so the debug dump is deterministic. Instructions
+sharing an offset keep their relative order into extraction under :func:`build_cfg`;
+:func:`cfg_from_evidence` reads offsets only, so duplicates there collapse to the one
+offset.
 """
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import AbstractSet, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from ..instructions import BytecodeInstruction
@@ -272,6 +261,40 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     # own line and a handler raise's match pops carry no
     # ``POP_EXCEPT`` however many blank lines precede the raise.
     break_copy_blocks: Tuple[int, ...] = ()
+    # Adjacency and offset indexes, built once below: recovery
+    # walks edges and looks intervals up per visited block, and
+    # scanning every edge/block per visit is cubic on sequential
+    # inner loops. Derived alone (excluded from equality/repr);
+    # buckets keep canonical order, first block wins an offset.
+    _outgoing: Tuple[Tuple[BlockEdge, ...], ...] = field(
+        default=(), init=False, repr=False, compare=False)
+    _incoming: Tuple[Tuple[BlockEdge, ...], ...] = field(
+        default=(), init=False, repr=False, compare=False)
+    _block_by_offset: Dict[int, BasicBlock] = field(
+        default_factory=dict, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        buckets: List[List[List[BlockEdge]]] = [
+            [[] for _ in self.blocks] for _ in range(2)]
+        for edge in self.edges:
+            for bucket, identity in zip(
+                    buckets, (edge.source_block, edge.target_block)):
+                if identity is not None and 0 <= identity < len(bucket):
+                    bucket[identity].append(edge)
+        for name, bucket in zip(("_outgoing", "_incoming"), buckets):
+            object.__setattr__(
+                self, name, tuple(tuple(edges) for edges in bucket))
+        object.__setattr__(self, "_block_by_offset", {
+            offset: block for block in reversed(self.blocks)
+            for offset in block.offsets})
+
+    def outgoing_edges(self, identity: int) -> Tuple[BlockEdge, ...]:
+        """Edges leaving ``identity``; none outside the graph."""
+        return self._outgoing[identity] if 0 <= identity < len(self._outgoing) else ()
+
+    def incoming_edges(self, identity: int) -> Tuple[BlockEdge, ...]:
+        """Edges entering ``identity``; none outside the graph."""
+        return self._incoming[identity] if 0 <= identity < len(self._incoming) else ()
 
     @property
     def intervals(self) -> Tuple[ProtectedInterval, ...]:
@@ -288,10 +311,7 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
 
     def block_at(self, offset: int) -> Optional[BasicBlock]:
         """The block holding the instruction at ``offset``, or ``None``."""
-        for block in self.blocks:
-            if offset in block.offsets:
-                return block
-        return None
+        return self._block_by_offset.get(offset)
 
     def reachable_blocks(self) -> Tuple[BasicBlock, ...]:
         """Blocks reachable from the entry block, in offset order."""
@@ -974,6 +994,6 @@ def _can_reach_header(graph: ControlFlowGraph, start: int, header: int,
 
 def _reraise_only(graph: ControlFlowGraph, identity: int) -> bool:
     """Whether a block only re-raises: a handler wrapper leaf, not a merge."""
-    outgoing = [edge for edge in graph.edges if edge.source_block == identity]
+    outgoing = graph.outgoing_edges(identity)
     return bool(outgoing) and all(
         edge.is_exit and edge.exit_kind is ExitKind.RERAISE for edge in outgoing)
