@@ -201,6 +201,49 @@ def _joined_child_arm(graph: ControlFlowGraph, arm: int, forbidden: Set[int],
     return region | {arm}
 
 
+def _protected_pop_return(graph: ControlFlowGraph, target: int,
+                          forbidden: Set[int]) -> Optional[Set[int]]:
+    """An exception boundary splits iterator cleanup from its return copy."""
+    block = graph.blocks[target]
+    if target not in graph.pop_stub_blocks or target not in graph.stack_stub_blocks \
+            or len(block.successors) != 1:
+        return None
+    successor = block.successors[0]
+    if successor != target + 1 or not any(
+            interval.end in (block.start_offset, graph.blocks[successor].start_offset)
+            for interval in graph.intervals):
+        return None
+    lines = graph.max_block_lines[target:successor + 1]
+    if len(lines) != 2 or lines[0] is None or lines[0] != lines[1]:
+        return None
+    if not any(edge.exit_kind is ExitKind.RETURN for edge in graph.outgoing_edges(successor)):
+        return None
+    return _terminal_region(graph, target, forbidden, allow_pop_entry=True)
+
+
+def _same_line_condition(graph: ControlFlowGraph, source: int) -> bool:
+    """Find a same-line branch predecessor across fallthrough markers."""
+    line = _branch_line(graph, source)
+    if line is None:
+        return False
+    pending = [source]
+    seen = set()
+    while pending:
+        block = pending.pop()
+        if block in seen:
+            continue
+        seen.add(block)
+        for edge in graph.incoming_edges(block):
+            predecessor = edge.source_block
+            if predecessor is None or edge.kind not in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL):
+                continue
+            if _branch_line(graph, predecessor) == line:
+                return True
+            if predecessor in graph.marker_blocks:
+                pending.append(predecessor)
+    return False
+
+
 def _condition_arm_region(graph: ControlFlowGraph, edge: BlockEdge,
                              forbidden: Set[int],
                              post_loop: Set[int]) -> Optional[Set[int]]:
@@ -223,12 +266,14 @@ def _condition_arm_region(graph: ControlFlowGraph, edge: BlockEdge,
     targets = [item.target_block for item in graph.outgoing_edges(source)
                if item.polarity is not None
                and item.target_block is not None]
-    if target not in targets or not (
+    protected_return = _protected_pop_return(graph, target, forbidden)
+    if protected_return is not None or not (
             source in graph.same_line_branch_blocks
+            or _same_line_condition(graph, source)
             or any(other != target
                    and other in graph.same_line_branch_blocks
                    for other in targets)):
-        return None
+        return protected_return
     if graph.blocks[target].successors:
         return _joined_arm(graph, target, source, forbidden, post_loop)
     if target in graph.pop_stub_blocks \

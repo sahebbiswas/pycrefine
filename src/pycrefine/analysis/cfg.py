@@ -107,7 +107,8 @@ from typing import (AbstractSet, Dict, FrozenSet, Iterable, List, Optional,
 from ..instructions import BytecodeInstruction
 from .evidence import (CodeEvidence, EdgeKind, EvidenceEdge, ExitKind, ProtectedInterval,
                        extract_evidence)
-from .cfg_signals import _STUB_FILLER_OPS, _STUB_TAIL_OPS, _line_signals
+from .cfg_signals import (_STUB_FILLER_OPS, _STUB_TAIL_OPS, _TerminalSignatures,
+                          _line_signals, _terminal_signatures)
 from .exception_table import ExceptionTableEntry
 
 
@@ -299,7 +300,7 @@ class ControlFlowGraph:  # pylint: disable=too-many-instance-attributes
     marker_blocks: FrozenSet[int] = frozenset()
     stack_stub_blocks: FrozenSet[int] = frozenset()
     unpack_blocks: FrozenSet[int] = frozenset()
-    terminal_copy_signatures: Tuple[Optional[Tuple[Tuple[str, Optional[int], Optional[int]], ...]], ...] = ()
+    terminal_copy_signatures: _TerminalSignatures = ()
     # Adjacency and offset indexes, built once below: recovery
     # walks edges and looks intervals up per visited block, and
     # scanning every edge/block per visit is cubic on sequential
@@ -902,15 +903,6 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
     same_line_branches, later_line_jump_stubs, work_branches, branch_lines, \
         jump_lines, for_iter_blocks, max_block_lines = \
         _line_signals(blocks, edges, jump_stub_blocks, opnames_at, lines_at)
-    terminal_offsets = {edge.source_offset for edge in edges if edge.is_exit}
-    by_offset = {ins.offset: ins for ins in instrs}
-    terminal_copies = tuple(
-        tuple((ins.opname, ins.arg, ins.starts_line) for ins in
-              (by_offset[offset] for offset in block.offsets)
-              if ins.opname not in {"END_FOR", "POP_ITER", "POP_TOP",
-                                    "CACHE", "EXTENDED_ARG", "NOP"})
-        if block.end_offset in terminal_offsets else None
-        for block in blocks)
     return ControlFlowGraph(blocks, tuple(edges), canonical, 0, cleanup_blocks,
                             pop_stub_blocks, jump_stub_blocks,
                             explicit_jump_blocks, cleanup_jump_blocks,
@@ -935,7 +927,8 @@ def cfg_from_evidence(instrs: Sequence[BytecodeInstruction],
                                 for offset in block.offsets)),
                             frozenset(block.identity for block in blocks if any(
                                 opnames_at[offset] & {"UNPACK_SEQUENCE", "UNPACK_EX"}
-                                for offset in block.offsets)), terminal_copies)
+                                for offset in block.offsets)),
+                            _terminal_signatures(instrs, blocks, edges))
 
 
 def build_cfg(instrs: Sequence[BytecodeInstruction],

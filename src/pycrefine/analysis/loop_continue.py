@@ -1,22 +1,16 @@
 """Explicit-continue recognition for loop recovery (#460), shadow only.
 
-A ``continue`` is recognised by its guard witness: the guard's other branch
-reaches remaining body work by normal flow, and the guard arm itself reaches
-the jumping block by normal flow. Work written before the ``continue`` in its
-arm merges into the jumping block; the CFG's explicit-jump line signal (the
-jump starts on a later line than the work) separates that arm from an
-``if``/``else`` branch-end arm, whose body-end jump sits on the work's line
-and whose CFG is otherwise the same. The cleanup copies of a terminal return
-arm fail the second half, however many ``with`` layers deep and whatever work
-the guard's else arm holds, because they jump back only on the
-suppressed-exception path; they read as body-end flow. See ``regions.py`` for
-the recovery contract and its known limits.
+A guard's continue path jumps back after any cleanup and skips body
+work reached through the sibling. An explicit jump line distinguishes
+continue after arm work from ordinary branch-end flow. Cleanup reached
+only through exception suppression does not name a continue. See
+``regions.py`` for the recovery contract and its known limits.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, List, Optional, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
-from .evidence import EdgeKind
+from .evidence import EdgeKind, ExitKind
 from .loop_dag import (_branch_line, _branch_targets, _ternary_arm_stub,
                        _ternary_join_witness)
 from .loop_shape import (_LoopShape, _copy_entries, _join_stub_chain,
@@ -453,20 +447,9 @@ def _reaches_remaining_work(ctx: _LoopContext,
                             ) -> bool:
     """Whether the guard's other branch reaches work the continue skips.
 
-    Remaining work is reached by normal flow (not exception/cleanup
-    transfer) and flows back to the header: a work block outside the
-    continue arm that reaches the closing jump. A guard chain whose
-    arm exits as the body's last statement (compound/nested
-    ``break``/``return`` with no work after it) reaches only its own
-    exit arm and the body-end stub beside it on the inverted layout;
-    that exit-only reach is a witness only where the jumping stub is
-    explicit -- its jump on a later line than its guard, work before
-    it, or a cleanup copy -- which separates a genuine continue
-    guard with only an exit guard after it from that body-end stub.
-    A terminal arm (``return`` through nested ``with`` layers, as
-    the body's last statement) reaches the header only through
-    cleanup copies on the suppressed-exception path, so the guard
-    stub beside it is body-end flow, not a continue.
+    The sibling's work must flow back to the header. An explicit stub
+    can also skip a break arm, which reaches the post-loop merge.
+    Suppressed-exception paths through cleanup alone do not count.
     """
     graph, body, header, shape = ctx.graph, ctx.body, ctx.header, ctx.shape
     guard, arm, other = alternative
@@ -543,7 +526,7 @@ def _reaches_remaining_work(ctx: _LoopContext,
                for identity in seen & body)
 
 
-def _terminal_only(ctx: _LoopContext, other: int) -> bool:
+def _terminal_only(ctx: _LoopContext, other: int, source: Optional[int] = None) -> bool:
     """Whether a guard arm only returns/raises or jumps back via cleanup."""
     graph, body, header, shape = ctx.graph, ctx.body, ctx.header, ctx.shape
     barriers = ctx.dominators.get(header, set()) - {header}
@@ -552,6 +535,8 @@ def _terminal_only(ctx: _LoopContext, other: int) -> bool:
     if any(identity not in body and identity != fallthrough
            for identity in reachable):
         return False
+    if source is not None and _caught_raise_continues(ctx, reachable & body, source):
+        return False
     return not any(
         identity in body and identity not in ctx.copy_blocks
         and identity not in graph.jump_stub_blocks
@@ -559,6 +544,20 @@ def _terminal_only(ctx: _LoopContext, other: int) -> bool:
         and any(edge.is_back and edge.target_block == header
                 for edge in graph.outgoing_edges(identity))
         for identity in reachable)
+
+
+def _caught_raise_continues(ctx: _LoopContext, reachable: Set[int], source: int) -> bool:
+    """A sibling raise reaches the loop header through an owned handler."""
+    paths = replace(ctx, body=ctx.body - {source})
+    for block in reachable:
+        edges = ctx.graph.outgoing_edges(block)
+        if any(edge.exit_kind is ExitKind.RAISE for edge in edges) and any(
+                edge.target_block is not None and edge.target_block in ctx.handler_entries
+                and edge.kind is EdgeKind.EXCEPTION
+                and _reaches_header_flow(paths, edge.target_block)
+                for edge in edges):
+            return True
+    return False
 
 
 def _conditional_continue(ctx: _LoopContext, source: int) -> bool:
@@ -978,7 +977,7 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     if not witness and strong_explicit and source in copy_entries \
             and len(graph.blocks[source].predecessors) == 1 \
             and any(arm in ctx.dominators.get(source, ())
-                    and (stub or work_arm or not _terminal_only(ctx, other))
+                    and (stub or work_arm or not _terminal_only(ctx, other, source))
                     for _guard, arm, other in alternatives):
         witness = True
     exit_only = not witness and not explicit and any(

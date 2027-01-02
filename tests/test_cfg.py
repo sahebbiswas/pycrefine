@@ -760,6 +760,25 @@ class TestDeterminismAndPurity(_CfgAssertions):
         self.assertEqual(len(graphs[0].cleanup_blocks), 1)
 
 
+    def test_terminal_signatures_preserve_unique_real_instructions(self):
+        def instr(offset, opname, arg=None):
+            return BytecodeInstruction(0, opname, arg, arg, offset, 2, False)
+
+        evidence = CodeEvidence((), (EvidenceEdge(
+            2, None, EdgeKind.EXIT, exit_kind=ExitKind.RETURN),))
+        instructions = [instr(0, "LOAD_CONST", 1), instr(0, "CACHE"),
+                        instr(2, "RETURN_VALUE")]
+        for order in (instructions, list(reversed(instructions))):
+            graph = cfg_from_evidence(order, evidence)
+            self.assertEqual(graph.terminal_copy_signatures,
+                             ((("LOAD_CONST", 1, 2), ("RETURN_VALUE", None, 2)),))
+
+        ambiguous = instructions + [instr(0, "LOAD_CONST", 2)]
+        for order in (ambiguous, list(reversed(ambiguous))):
+            self.assertEqual(cfg_from_evidence(order, evidence).terminal_copy_signatures,
+                             (None,))
+
+
 
 if __name__ == "__main__":
     unittest.main()

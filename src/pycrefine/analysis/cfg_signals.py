@@ -7,9 +7,10 @@ instruction line. See ``cfg.py`` for the graph contract.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
 if TYPE_CHECKING:
+    from ..instructions import BytecodeInstruction
     from .cfg import BasicBlock, BlockEdge
 
 
@@ -114,3 +115,29 @@ def _line_signals(blocks: Tuple[BasicBlock, ...], edges: Sequence[BlockEdge],
             tuple(max(block_lines[block.identity])
                   if block_lines.get(block.identity) else None
                   for block in blocks))
+
+
+_InstructionSignature = Tuple[str, Optional[int], Optional[int]]
+_TerminalSignature = Optional[Tuple[_InstructionSignature, ...]]
+_TerminalSignatures = Tuple[_TerminalSignature, ...]
+
+
+def _terminal_signatures(instrs: Sequence[BytecodeInstruction],
+                         blocks: Sequence[BasicBlock],
+                         edges: Sequence[BlockEdge]) -> _TerminalSignatures:
+    """Compare terminal copies using unambiguous instructions at each offset."""
+    by_offset: Dict[int, Set[_InstructionSignature]] = {}
+    for ins in instrs:
+        if ins.opname not in _STUB_FILLER_OPS:
+            by_offset.setdefault(ins.offset, set()).add(
+                (ins.opname, ins.arg, ins.starts_line))
+    terminal_offsets = {edge.source_offset for edge in edges if edge.is_exit}
+    signatures: List[_TerminalSignature] = []
+    for block in blocks:
+        entries = [by_offset[offset] for offset in block.offsets if offset in by_offset]
+        if block.end_offset not in terminal_offsets or any(len(entry) > 1 for entry in entries):
+            signatures.append(None)
+            continue
+        signatures.append(tuple(instruction for entry in entries for instruction in entry
+                                if instruction[0] not in {"END_FOR", "POP_ITER", "POP_TOP", "NOP"}))
+    return tuple(signatures)

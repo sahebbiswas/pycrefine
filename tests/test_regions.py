@@ -45,6 +45,46 @@ def _tree(source):
 
 # One expected signature per shape, asserted on every layout in CI.
 _SIGNATURES = {
+    "for_continue_skips_caught_raise_handler": (
+        "def f(xs):\n"
+        "    for x in xs:\n"
+        "        try:\n"
+        "            if x:\n"
+        "                continue\n"
+        "            else:\n"
+        "                raise ValueError()\n"
+        "        except ValueError:\n"
+        "            h()\n"
+        "        finally:\n"
+        "            clean()\n"
+        "        after()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "continue", "raise"), ()),)),
+    "for_return_through_protected_iterator_pop": (
+        "def f(xs):\n"
+        "    try:\n"
+        "        for x in xs:\n"
+        "            if x:\n"
+        "                return 1\n"
+        "            work()\n"
+        "    except ValueError:\n"
+        "        h()\n"
+        "    tail()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
+    "while_ternary_finally_condition_markers": (
+        "def f(x):\n"
+        "    while q():\n"
+        "        try:\n"
+        "            if q() if x else h():\n"
+        "                return 1\n"
+        "            work()\n"
+        "        finally:\n"
+        "            clean()\n"
+        "        after()\n"
+        "    tail()\n"
+        "    return 0\n",
+        (("loop", False, ("fallthrough", "return"), ()),)),
     "for_finally_raise_arm_and_normal_closing": (
         "def f(xs):\n    for x in xs:\n        try:\n"
         "            if x: raise ValueError()\n        finally:\n"
