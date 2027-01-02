@@ -973,15 +973,13 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
                         for identity in body)
                 for _guard, arm, other in alternatives)
         blocked = not downstream and not strong_explicit
-    # A guarded ``continue`` ending a wrapper with no sibling
-    # witness (``if x: continue``, no ``else``) is named by
-    # its explicit stub at the interval end, entered from its
-    # guard alone; work/``pass`` merge into the closing stub,
-    # except ``pass`` on 3.13+, threaded back as a continue.
+    # An interval-end stub can name a continue. A full cleanup block
+    # next to a terminal arm still needs evidence that it skips work.
     if not witness and strong_explicit and source in copy_entries \
             and len(graph.blocks[source].predecessors) == 1 \
             and any(arm in ctx.dominators.get(source, ())
-                    for _guard, arm, _other in alternatives):
+                    and (stub or work_arm or not _terminal_only(ctx, other))
+                    for _guard, arm, other in alternatives):
         witness = True
     exit_only = not witness and not explicit and any(
         _reaches_remaining_work(ctx, alternative, True, source)

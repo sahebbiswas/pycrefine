@@ -45,6 +45,11 @@ def _tree(source):
 
 # One expected signature per shape, asserted on every layout in CI.
 _SIGNATURES = {
+    "for_finally_raise_arm_and_normal_closing": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x: raise ValueError()\n        finally:\n"
+        "            clean()\n        work()\n    return 1\n",
+        (("loop", False, ("fallthrough", "raise"), ()),)),
     "for_inline_finally_return_marker": (
         "def f(xs):\n"
         "    for x in xs:\n"
