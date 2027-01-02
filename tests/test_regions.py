@@ -1934,16 +1934,556 @@ _SIGNATURES = {
         "        continue\n",
         (("loop", False, ("fallthrough",),
           (("loop", True, ("fallthrough", "break"), ()),)),)),
+    # A ternary condition's arms reach the body through join
+    # blocks, so the body entry is no branch target; on rotated
+    # layouts the duplicated arms thread to tail copies/stubs.
+    "ternary_while_condition": (
+        "def f():\n    while (g() if q() else h()):\n"
+        "        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "ternary_while_continue": (
+        "def f():\n    while (g() if q() else h()):\n        if r():\n"
+        "            continue\n        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "ternary_while_nested": (
+        "def f():\n    while (g() if q() else (h() if r() else k())):\n"
+        "        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "ternary_while_const_true": (
+        "def f():\n    while (g() if q() else True):\n"
+        "        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "ternary_while_const_false": (
+        "def f():\n    while (g() if q() else False):\n"
+        "        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "ternary_while_or": (
+        "def f():\n    while (g() if q() else h()) or d():\n"
+        "        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "ternary_while_and_arm": (
+        "def f():\n    while ((g() and d()) if q() else h()):\n"
+        "        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "ternary_while_inner_for": (
+        "def f(xs):\n    while (g() if q() else h()):\n        for x in xs:\n"
+        "            p(x)\n        work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), (("loop", False, ("fallthrough",), ()),)),)),
+    "ternary_while_in_for": (
+        "def f(xs):\n    for x in xs:\n        while (g() if q() else h()):\n"
+        "            work()\n        k()\n    return 1\n",
+        (("loop", False, ("fallthrough",), (("loop", False, ("fallthrough",), ()),)),)),
+    "ternary_if_continue_guard": (
+        "def f(xs):\n    for x in xs:\n        if (g() if q() else h()):\n"
+        "            continue\n        work()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "ternary_if_in_while": (
+        "def f():\n    while a():\n        if (g() if q() else h()):\n"
+        "            work()\n    tail()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "chained_compare_else_continue": (
+        "def f(xs):\n    for x in xs:\n        if 1 < x < 3:\n            g()\n"
+        "        else:\n            continue\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "ternary_if_else_continue": (
+        "def f(xs):\n    for x in xs:\n"
+        "        if (g() if q() else h()):\n            work()\n"
+        "        else:\n            continue\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "ternary_if_const_true_continue": (
+        "def f(xs):\n    for x in xs:\n"
+        "        if (g() if q() else True):\n            continue\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "ternary_or_if_continue": (
+        "def f(xs):\n    for x in xs:\n"
+        "        if (g() if q() else h()) or d():\n            continue\n"
+        "        work()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    # A branch arm merely falling through inside a try/except
+    # wrapper jumps back from the wrapper's interval end beside
+    # the sibling arm's closing jump (no work after), or flows
+    # into the closing merge carrying the work after the
+    # wrapper; neither is a continue, however the guard is
+    # spelled. A genuine arm continue in the same wrapper is
+    # the explicit stub on the continue line, first or second
+    # arm, with no work after the wrapper. A ``pass`` arm with
+    # no work after it is that same stub on the pass line on
+    # 3.13+ and reads as the continue; the two spellings are
+    # indistinguishable there.
+    "chained_compare_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if 0 < x < 10:\n                work()\n"
+        "            else:\n                other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "if_pass_except_fallthrough_work_after": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                pass\n"
+        "            else:\n                other()\n"
+        "        except ValueError:\n            e()\n        h()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "if_continue_except_else_work": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                continue\n"
+        "            else:\n                other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "if_work_except_else_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n"
+        "            if x:\n                work()\n"
+        "            else:\n                continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
     "no_loop": (
         "def f(a):\n    if a:\n        return 1\n    return 2\n",
         ()),
 }
+
+# ``match`` needs 3.10+ to compile; a case arm pops the copied
+# subject before its ``continue``, which is not iterator cleanup.
+# A capture-bearing case's failure path pops the subject into the
+# wildcard arm and remaining work in one block; that merged work
+# is the continue's witness, however the pattern binds. A compound
+# or-pattern as the first arm joins its alternatives' success stubs
+# into the jumping block, so no single guard arm dominates it; the
+# guard DAG reaching that join, with the failure path reaching the
+# remaining work, is the witness, however the alternatives bind.
+_MATCH_SIGNATURES = {
+    "match_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n            case 1:\n                continue\n"
+        "            case 2:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n            case 1 | 2:\n"
+        "                continue\n            case 3:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_guard_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n            case 1 if q():\n"
+        "                continue\n            case 2:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n            case [1]:\n                continue\n"
+        "            case [2]:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_continue_while": (
+        "def f():\n    while a():\n        match x:\n            case 1:\n                continue\n"
+        "            case 2:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_continue_inner_for": (
+        "def f(xs,ys):\n    for x in xs:\n        for y in ys:\n            match y:\n                case 1:\n"
+        "                    continue\n                case 2:\n                    g()\n            h()\n        k()\n    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
+    "match_work_before_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n            case 1:\n                g()\n"
+        "                continue\n            case 2:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_capture_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a]:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_literal_capture_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [1, a]:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_star_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a, *rest]:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_mapping_literal_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case {'k': 1}:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_mapping_capture_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case {'k': v}:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_mapping_rest_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case {'k': v, **rest}:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_class_keyword_capture_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case Point(x=a):\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_class_positional_capture_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case Point(a):\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_class_keyword_literal_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case Point(x=1):\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_as_literal_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case 1 as y:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_as_sequence_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [1] as y:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_capture_work_before_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a]:\n                g()\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_or_pattern_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a, 1] | [a, 2]:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_literal_or_pattern_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [1] | [2]:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_mapping_or_pattern_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case {'k': v} | {'j': v}:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_class_or_pattern_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case Point(x=a) | Point(y=a):\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_work_before_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a, 1] | [a, 2]:\n                g()\n"
+        "                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_continue_while": (
+        "def f():\n    while a():\n        match x:\n"
+        "            case [a, 1] | [a, 2]:\n                continue\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_continue_inner_for": (
+        "def f(xs,ys):\n    for x in xs:\n        for y in ys:\n"
+        "            match y:\n"
+        "                case [a, 1] | [a, 2]:\n"
+        "                    continue\n"
+        "                case _:\n                    g()\n            h()\n"
+        "        k()\n    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("fallthrough", "continue"), ()),)),)),
+    "match_or_pattern_mixed_arms": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a, 1] | [a, 2]:\n                continue\n"
+        "            case [b]:\n                break\n"
+        "            case _:\n                g()\n        h()\n    else:\n"
+        "        k()\n    return 1\n",
+        (("loop", True, ("fallthrough", "break", "continue"), ()),)),
+    "match_or_pattern_fallthrough_only": (
+        "def f(xs):\n    for x in xs:\n        match x:\n"
+        "            case [a, 1] | [a, 2]:\n                g()\n"
+        "            case _:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    # A compound or-pattern arm merely falling through inside a
+    # try/except wrapper with no work after it jumps back from
+    # the wrapper's interval end, beside the other arm's
+    # closing jump and the handler fallthrough; that arm jump
+    # is closing flow, not a continue, however the pattern
+    # binds. The genuine first-arm continue inside the wrapper
+    # with work after it keeps its continue.
+    "match_sequence_or_pattern_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a, 1] | [a, 2]:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_sequence_literal_or_pattern_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1] | [2]:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_mapping_or_pattern_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v} | {'j': v}:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_class_or_pattern_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case Point(x=a) | Point(y=a):\n"
+        "                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_sequence_or_pattern_except_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a, 1] | [a, 2]:\n                    continue\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n        h()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    # The same sibling-only witness on the closing merge: a
+    # capture-bearing arm falling through in a wrapper with no
+    # work after it merges with the other arm into the
+    # wrapper's cleanup/pop jump back, which is closing flow.
+    "match_capture_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a]:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_capture_finally_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a]:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        finally:\n            c()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_capture_with_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        with m():\n"
+        "            match x:\n"
+        "                case [a]:\n                    work()\n"
+        "                case _:\n                    other()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_or_pattern_except_fallthrough_inner_else": (
+        "def f(xs, ys):\n    for x in xs:\n        for y in ys:\n"
+        "            g()\n        else:\n            try:\n"
+        "                match x:\n"
+        "                    case [a, 1] | [a, 2]:\n"
+        "                        work()\n"
+        "                    case _:\n"
+        "                        other()\n"
+        "            except ValueError:\n                e()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",),
+          (("loop", False, ("fallthrough",), ()),)),)),
+    # The same wrapper-arm family for non-or compound patterns:
+    # a fallthrough arm (guarded or not) in a try/except wrapper
+    # is closing flow with no work after the wrapper and with
+    # work after it, the sibling arm being no downstream
+    # witness however its failure stub reaches it; a genuine
+    # continue is the explicit stub on the continue line --
+    # first arm, second arm as the closing back-edge itself
+    # (bare or after work), second arm over work inside the
+    # wrapper after a compound or-pattern first arm, and work
+    # before a literal or-pattern first arm, whose SETUP-layout
+    # stub is a bare ``POP_BLOCK`` jump on the continue line.
+    "match_mapping_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v}:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_mapping_except_fallthrough_work_after": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v}:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n        h()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_mapping_literal_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': 1}:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_sequence_literal_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1]:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_as_sequence_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1] as y:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_literal_or_except_fallthrough_work_after": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case 1 | 2:\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n        h()\n"
+        "    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_guarded_mapping_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v} if q():\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_guarded_sequence_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a] if q():\n                    work()\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_mapping_except_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v}:\n                    continue\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_except_second_continue_work_inside": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a, 1] | [a, 2]:\n                    work()\n"
+        "                case _:\n                    continue\n"
+        "            h()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_mapping_or_except_second_continue_work_inside": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v} | {'j': v}:\n                    work()\n"
+        "                case _:\n                    continue\n"
+        "            h()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_literal_or_except_work_before_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1] | [2]:\n                    work()\n"
+        "                    continue\n"
+        "                case _:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_mapping_except_second_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case {'k': v}:\n                    work()\n"
+        "                case _:\n                    continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_sequence_literal_except_second_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1]:\n                    work()\n"
+        "                case _:\n                    continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_except_second_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [a, 1] | [a, 2]:\n                    work()\n"
+        "                case _:\n                    continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_except_second_work_before_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case 1:\n                    work()\n"
+        "                case _:\n                    work2()\n"
+        "                    continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    # Wrapper-arm family, remaining spellings: a match with no
+    # wildcard (the failure stub is the closing jump beside
+    # the first arm's, and a break first arm's sibling work is
+    # no witness), a break second arm (the tail is the other
+    # arm's exit reach, however the first arm binds, in a
+    # finally/with wrapper for an or-pattern and in except for
+    # capture/literal arms too, with work after the wrapper),
+    # and a pass second arm after a capture first arm (the
+    # arms merge into the closing stub on 3.11/3.12; on 3.13+
+    # pass threads straight back exactly as continue does, so
+    # those rows are in the layout test below). A genuine
+    # continue in each place keeps its continue.
+    "match_no_wildcard_except_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case 1:\n                    work()\n"
+        "                case 2:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough",), ()),)),
+    "match_no_wildcard_except_break_fallthrough": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case 1:\n                    break\n"
+        "                case 2:\n                    other()\n"
+        "        except ValueError:\n            e()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "match_no_wildcard_except_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case 1:\n                    continue\n"
+        "                case 2:\n                    other()\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_no_wildcard_except_second_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case 1:\n                    work()\n"
+        "                case 2:\n                    continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_or_pattern_finally_break_second": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1] | [2]:\n                    work()\n"
+        "                case _:\n                    break\n"
+        "        finally:\n            clean()\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "match_or_pattern_with_break_second": (
+        "def f(xs):\n    for x in xs:\n        with m():\n"
+        "            match x:\n"
+        "                case [1] | [2]:\n                    work()\n"
+        "                case _:\n                    break\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "match_or_pattern_finally_continue_break_second": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1] | [2]:\n                    continue\n"
+        "                case _:\n                    break\n"
+        "        finally:\n            clean()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break", "continue"), ()),)),
+    "match_capture_except_break_second": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [y]:\n                    work()\n"
+        "                case _:\n                    break\n"
+        "        except ValueError:\n            e()\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "match_literal_except_break_second": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [1]:\n                    work()\n"
+        "                case _:\n                    break\n"
+        "        except ValueError:\n            e()\n        h()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break"), ()),)),
+    "match_capture_except_continue_break_second": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [y]:\n                    continue\n"
+        "                case _:\n                    break\n"
+        "        except ValueError:\n            e()\n"
+        "    k()\n    x = 1\n    return x\n",
+        (("loop", False, ("fallthrough", "break", "continue"), ()),)),
+    "match_capture_except_second_continue": (
+        "def f(xs):\n    for x in xs:\n        try:\n            match x:\n"
+        "                case [y]:\n                    work()\n"
+        "                case _:\n                    continue\n"
+        "        except ValueError:\n            e()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+    "match_nested_continue": (
+        "def f(xs):\n    for x in xs:\n        match x:\n            case 1:\n                match y:\n                    case 2:\n                        continue\n"
+        "                    case 3:\n                        g()\n            case 4:\n                g()\n        h()\n    return 1\n",
+        (("loop", False, ("fallthrough", "continue"), ()),)),
+}
+
 
 
 class TestLoopRegionIdentity(unittest.TestCase):
 
     def test_semantic_signature_is_layout_independent(self):
         for name, (source, expected) in _SIGNATURES.items():
+            with self.subTest(shape=name):
+                graph, tree = _tree(source)
+                self.assertEqual(validate_loop_regions(graph, tree), ())
+                self.assertEqual(semantic_signature(tree), expected)
+
+    @unittest.skipIf(sys.version_info < (3, 10),
+                     "match statements need Python 3.10+")
+    def test_match_continue_signature_is_layout_independent(self):
+        for name, (source, expected) in _MATCH_SIGNATURES.items():
             with self.subTest(shape=name):
                 graph, tree = _tree(source)
                 self.assertEqual(validate_loop_regions(graph, tree), ())
@@ -2417,13 +2957,15 @@ class TestLoopRegionIdentity(unittest.TestCase):
 
     def test_no_break_else_bare_continue_by_layout(self):
         # A bare else continue on a child with no break: the
-        # jump carries explicit-line evidence on 3.12+ and
-        # reads as the outer continue; on 3.9-3.11 it is a
-        # plain jump stub closing the iteration, the work
-        # after it dead, so it reads as closing flow. The
-        # clause itself is no else on every layout (a child
-        # with no break always falls through to it), so no
-        # uniform signature covers this spelling.
+        # jump carries explicit-line evidence on 3.9 (a
+        # threaded stub on the continue line) and 3.12+ and
+        # reads as the outer continue, although it is the
+        # closing back-edge; on 3.10/3.11 it is a plain jump
+        # stub closing the iteration, the work after it dead,
+        # so it reads as closing flow. The clause itself is no
+        # else on every layout (a child with no break always
+        # falls through to it), so no uniform signature covers
+        # this spelling.
         graph, tree = _tree(
             "def f(xs, ys):\n    for x in xs:\n"
             "        for y in ys:\n            g(y)\n"
@@ -2431,13 +2973,91 @@ class TestLoopRegionIdentity(unittest.TestCase):
             "        h()\n")
         self.assertEqual(validate_loop_regions(graph, tree), ())
         expected = (("fallthrough", "continue")
-                    if sys.version_info[:2] >= (3, 12)
+                    if sys.version_info[:2] not in ((3, 10), (3, 11))
                     else ("fallthrough",))
         self.assertEqual(semantic_signature(tree),
                          (("loop", False, expected,
                            (("loop", False, ("fallthrough",),
                              ()),)),))
 
+
+    def test_wrapper_arm_branch_by_layout(self):
+        # A branch arm merely falling through in an except
+        # wrapper with no work after it is closing flow, and a
+        # genuine arm continue keeps its continue: a ternary
+        # condition's arms both reach the sibling work, so no
+        # sibling entry dominates it, and an if with no else
+        # has no sibling work to witness its continue, which
+        # its explicit stub at the wrapper's interval end
+        # names. A pass arm there merges into the closing stub
+        # on 3.11/3.12 and reads as closing flow; on 3.13+ it
+        # threads straight back on the pass line, exactly a
+        # continue arm's stub, and reads as that continue, as
+        # a pass second arm after a capture pattern does. On
+        # the SETUP layout (3.9/3.10) the work arm's branch out
+        # of the body reads as a break with a spurious else,
+        # the documented conditional-branch limit.
+        def wrap(body):
+            return ("def f(xs):\n    for x in xs:\n        try:\n"
+                    + body
+                    + "        except ValueError:\n            e()\n"
+                    "    return 1\n")
+        setup = sys.version_info[:2] in ((3, 9), (3, 10))
+        fallthrough = (("loop", True, ("fallthrough", "break"), ()),) \
+            if setup else (("loop", False, ("fallthrough",), ()),)
+        cont = (("loop", False, ("fallthrough", "continue"), ()),)
+        if sys.version_info[:2] == (3, 9):
+            pass_expected = cont
+        elif sys.version_info[:2] == (3, 10):
+            pass_expected = (("loop", True,
+                              ("fallthrough", "break", "continue"), ()),)
+        elif sys.version_info[:2] in ((3, 11), (3, 12)):
+            pass_expected = fallthrough
+        else:
+            pass_expected = cont
+        cases = {
+            "ternary_if_fallthrough": (
+                wrap("            if (g() if q() else h()):\n"
+                     "                work()\n"
+                     "            else:\n                other()\n"),
+                fallthrough),
+            "ternary_if_continue": (
+                wrap("            if (g() if q() else h()):\n"
+                     "                continue\n"
+                     "            else:\n                other()\n"),
+                cont),
+            "ternary_if_else_continue": (
+                wrap("            if (g() if q() else h()):\n"
+                     "                work()\n"
+                     "            else:\n                continue\n"),
+                cont),
+            "if_no_else_fallthrough": (
+                wrap("            if x:\n                work()\n"),
+                fallthrough),
+            "if_no_else_continue": (
+                wrap("            if x:\n                continue\n"),
+                cont),
+            "if_no_else_pass": (
+                wrap("            if x:\n                pass\n"),
+                pass_expected),
+        }
+        if sys.version_info >= (3, 10):
+            # A pass second arm after a capture first arm: the
+            # arms merge into the closing stub on 3.11/3.12;
+            # on 3.13+ pass is the continue stub itself.
+            cases["match_capture_pass_second"] = (
+                wrap("            match x:\n"
+                     "                case [y]:\n"
+                     "                    work()\n"
+                     "                case _:\n"
+                     "                    pass\n"),
+                cont if sys.version_info >= (3, 13)
+                else (("loop", False, ("fallthrough",), ()),))
+        for name, (source, expected) in cases.items():
+            with self.subTest(shape=name):
+                graph, tree = _tree(source)
+                self.assertEqual(validate_loop_regions(graph, tree), ())
+                self.assertEqual(semantic_signature(tree), expected)
 
 
 if __name__ == "__main__":

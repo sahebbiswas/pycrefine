@@ -18,7 +18,8 @@ from typing import AbstractSet, Dict, List, Optional, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind
-from .loop_shape import _LoopShape, _branch_targets, _reachable_from
+from .loop_dag import _branch_targets, _join_block
+from .loop_shape import _LoopShape, _reachable_from
 
 
 @dataclass(frozen=True)
@@ -291,16 +292,65 @@ def _cleanup_copy_blocks(graph: ControlFlowGraph, body: Set[int],
     return copy_blocks
 
 
+def _join_stub_chain(graph: ControlFlowGraph, source: int) -> Set[int]:
+    """Jump/pop/marker stubs joining into ``source``, transitively."""
+    join_stubs: Set[int] = set()
+    work = [source]
+    while work:
+        identity = work.pop()
+        for predecessor in graph.blocks[identity].predecessors:
+            if predecessor in join_stubs or predecessor == source:
+                continue
+            stub = predecessor in graph.jump_stub_blocks \
+                or predecessor in graph.pop_stub_blocks \
+                or (len(graph.blocks[predecessor].offsets) == 1
+                    and _join_block(graph, predecessor))
+            if stub and graph.blocks[predecessor].successors == (identity,):
+                join_stubs.add(predecessor)
+                work.append(predecessor)
+    return join_stubs
+
+
+def _dag_arm(graph: ControlFlowGraph, source: int, arm: int, other: int,
+             join_stubs: Set[int]) -> bool:
+    """A ternary guard arm joining the continue stub through its stub."""
+    if arm not in graph.same_line_branch_blocks:
+        return False
+    if other not in graph.same_line_branch_blocks \
+            and other not in join_stubs:
+        return False
+    return any(target in join_stubs or target == source
+               for target in _branch_targets(graph, arm))
+
+
 def _guard_alternatives(graph: ControlFlowGraph, source: int, body: Set[int],
-                        dominators: Dict[int, Set[int]]
+                        dominators: Dict[int, Set[int]],
+                        join_reaching: Set[int]
                         ) -> List[Tuple[int, int, int]]:
     """(guard, arm, other) for guards whose arm dominates ``source``.
 
     Innermost guard first. The arm is the branch target that dominates the
     back-edge source (the continue stub itself, a cleanup copy entry, or
     the arm entry of an inline cleanup chain); the other target is where
-    flow goes when the continue is not taken.
+    flow goes when the continue is not taken. A compound guard's
+    continue stub is a join no single arm dominates -- an or-pattern
+    case, a chained comparison's else arm: there the arm is a jump/pop
+    stub chain into the source from a guard that does dominate it, or
+    an arm reaching that join by normal flow (a compound or-pattern
+    case checks each alternative in its own guard blocks and joins
+    their success blocks into the jumping block, so the match entry
+    dominates it but neither target does, and the failure path pops
+    the subject into the remaining work), and the other target is
+    the rest of the guard DAG reaching the work the continue skips.
+    That reaching arm is evidence only for a non-closing jump, or
+    for a closing jump whose stub is itself explicit
+    (``join_reaching`` is empty for a plain closing edge): an arm
+    merely reaching a plain closing jump is body-end flow, as an
+    inner loop's else branch closing inside a wrapper is. A ternary
+    guard's arm is itself a branch block joining the continue stub
+    through its own stub.
     """
+    join_stubs = _join_stub_chain(graph, source)
     alternatives = []
     for guard in body:
         if guard == source or guard not in dominators.get(source, ()):
@@ -310,7 +360,11 @@ def _guard_alternatives(graph: ControlFlowGraph, source: int, body: Set[int],
             continue
         for arm, other in ((targets[0], targets[1]),
                            (targets[1], targets[0])):
-            if arm in dominators.get(source, ()) and other in body:
+            if other in body and (arm in dominators.get(source, ())
+                                  or arm in join_stubs
+                                  or arm in join_reaching
+                                  or _dag_arm(graph, source, arm, other,
+                                              join_stubs)):
                 alternatives.append((guard, arm, other))
     alternatives.sort(
         key=lambda item: (len(dominators.get(item[0], ())),
@@ -320,12 +374,17 @@ def _guard_alternatives(graph: ControlFlowGraph, source: int, body: Set[int],
 
 
 def _is_work_block(ctx: _LoopContext, identity: int, other: int,
-                   arm: Optional[int]) -> bool:
+                   arm: Optional[int], allow_copy: bool = False) -> bool:
     """Whether ``identity`` is remaining body work, not cleanup/condition."""
     graph = ctx.graph
     shape = ctx.shape
-    excluded = set(graph.jump_stub_blocks) | set(graph.pop_stub_blocks) \
-        | set(graph.cleanup_blocks)
+    # A pop stub holding more than the pop and a jump carries work
+    # merged after the pop: a capture-bearing match case's failure
+    # path pops the subject into the wildcard arm and the remaining
+    # body work in one block, and that work is the witness.
+    excluded = set(graph.jump_stub_blocks) | set(graph.cleanup_blocks) \
+        | {block for block in graph.pop_stub_blocks
+           if len(graph.blocks[block].offsets) <= 2}
     if shape is not None:
         excluded |= set(shape.condition_blocks)
         if identity != other:
@@ -339,7 +398,8 @@ def _is_work_block(ctx: _LoopContext, identity: int, other: int,
             excluded |= {block for block in shape.duplicated_blocks
                          if block in graph.guard_only_blocks
                          and block not in graph.work_branch_blocks}
-            excluded |= set(ctx.copy_blocks)
+            if not allow_copy:
+                excluded |= set(ctx.copy_blocks)
     dominated = ctx.dominators.get(identity, ())
     if identity in excluded or (arm is not None and arm in dominated) \
             or any(entry in dominated for entry in ctx.handler_entries):
@@ -430,10 +490,12 @@ def _reaches_header_flow(ctx: _LoopContext, start: int) -> bool:
     return False
 
 
-def _reaches_remaining_work(ctx: _LoopContext, other: int,
-                            arm: Optional[int],
+def _reaches_remaining_work(ctx: _LoopContext,
+                            alternative: Tuple[int, int, int],
                             explicit: bool = False,
-                            source: Optional[int] = None) -> bool:
+                            source: Optional[int] = None,
+                            downstream: Optional[AbstractSet[int]] = None
+                            ) -> bool:
     """Whether the guard's other branch reaches work the continue skips.
 
     Remaining work is reached by normal flow (not exception/cleanup
@@ -452,6 +514,15 @@ def _reaches_remaining_work(ctx: _LoopContext, other: int,
     stub beside it is body-end flow, not a continue.
     """
     graph, body, header, shape = ctx.graph, ctx.body, ctx.header, ctx.shape
+    guard, arm, other = alternative
+    # Downstream work sits past the branch join: reached from
+    # ``other`` without passing a block reaching the stub,
+    # dominated by no sibling entry and not by the guard,
+    # which dominates sibling work a ternary's arms both
+    # reach and a break arm's tail. A genuine continue over
+    # guard-dominated join work is named by its stub.
+    reaching_source = _normally_reaching(ctx, source) \
+        if downstream is not None and source is not None else set()
     seen: Set[int] = set()
     work = [other]
     reaches_header = False
@@ -468,18 +539,28 @@ def _reaches_remaining_work(ctx: _LoopContext, other: int,
                     edge.target_block == shape.body_entry
                     or edge.target_block in shape.condition_blocks)):
                 reaches_header = True
-            elif edge.target_block not in seen:
+            elif edge.target_block not in seen \
+                    and edge.target_block not in reaching_source:
                 work.append(edge.target_block)
     # Remaining work sits after the jumping stub in offset order; work
     # before it (an inner loop's body, reached through that loop's
     # header as a would-be guard) is work already done, not skipped.
     # A guard block holding earlier work merged before its branch is
     # remaining work; a pure guard block is only an exit guard.
+    def downstream_witness(identity: int) -> bool:
+        dominated = ctx.dominators.get(identity, ())
+        return downstream is None or (identity != other
+                                      and guard not in dominated
+                                      and other not in dominated
+                                      and not any(entry in dominated
+                                                  for entry in downstream))
+
     if any((identity not in graph.guard_only_blocks
             or identity in graph.work_branch_blocks)
            and (source is None
                 or graph.blocks[identity].start_offset
                 > graph.blocks[source].start_offset)
+           and downstream_witness(identity)
            and _is_work_block(ctx, identity, other, arm)
            and _reaches_header_flow(ctx, identity)
            for identity in seen & body):
@@ -487,12 +568,23 @@ def _reaches_remaining_work(ctx: _LoopContext, other: int,
     if not explicit:
         return False
     fallthrough = shape.fallthrough_block if shape is not None else None
-    if any(identity not in body and identity != fallthrough
-           for identity in seen):
+    # Post-loop code is an exit witness, not downstream work:
+    # a break second arm reaches the tail however the first
+    # arm ends; a genuine continue beside it is explicit.
+    if downstream is None and any(
+            identity not in body and identity != fallthrough
+            and downstream_witness(identity)
+            for identity in seen):
         return True  # a break merge or other post-loop code
     if not reaches_header:
         return False
-    return any(_is_work_block(ctx, identity, other, arm)
+    # An explicit stub's sibling witness may carry the
+    # cleanup-copy descendant label (cold-handler layout: arm
+    # work downstream of interval-end markers); the explicit
+    # stub, not the label, separates it from fallthrough work.
+    return any(downstream_witness(identity)
+               and _is_work_block(ctx, identity, other, arm,
+                                  allow_copy=explicit)
                for identity in seen & body)
 
 
@@ -599,7 +691,7 @@ def _work_arm_continue(ctx: _LoopContext, source: int,
     return any(
         (ctx.graph.blocks[arm].start_offset
          < ctx.graph.blocks[other].start_offset
-         and _reaches_remaining_work(ctx, other, arm, explicit=True))
+         and _reaches_remaining_work(ctx, (guard, arm, other), explicit=True))
         or (witness and guard != ctx.header
             and _else_clause_arm(ctx, guard, arm, other))
         for guard, arm, other in alternatives)
@@ -639,6 +731,70 @@ def _else_clause_arm(ctx: _LoopContext, guard: int, arm: int,
     return False
 
 
+def _ternary_arm_stub(graph: ControlFlowGraph, source: int,
+                      alternatives: List[Tuple[int, int, int]]) -> bool:
+    """A ternary guard arm's body-end stub, not a continue stub.
+
+    The arm guard is a later block of the ternary statement (both
+    arms are same-line branch blocks behind its first block), and
+    the stub jumps on the guard's line, where a continue stub jumps
+    on the continue's later line; a one-line compound continue's
+    guard sits behind a block whose other target is the work, not
+    a second arm.
+    """
+    if source not in graph.jump_stub_blocks \
+            or source in graph.later_line_jump_stub_blocks \
+            or source in graph.threaded_tail_blocks:
+        return False
+    for guard, arm, _other in alternatives:
+        if arm != source or guard not in graph.same_line_branch_blocks:
+            continue
+        for predecessor in graph.blocks[guard].predecessors:
+            targets = _branch_targets(graph, predecessor)
+            if len(targets) == 2 and all(
+                    target in graph.same_line_branch_blocks
+                    for target in targets):
+                return True
+    return False
+
+
+def _work_predecessor(graph: ControlFlowGraph, source: int) -> bool:
+    """Whether a work-carrying arm block flows into ``source``:
+    a branch-end arm's work, where a genuine stub is entered
+    from its guard, a pop stub or a capture store."""
+    return any(len(graph.blocks[pred].offsets) > 2
+               and pred not in graph.guard_only_blocks
+               for pred in graph.blocks[source].predecessors)
+
+
+def _closing_continue(ctx: _LoopContext, source: int, stub: bool,
+                      copy: bool) -> bool:
+    """Whether the closing jump itself is an explicit continue.
+
+    A second arm's ``continue`` with no work after the wrapper is
+    the last back-edge, so it is the closing edge; only its
+    explicit stub -- a later jump line at the wrapper's interval
+    end, a threaded jump line, or a cleanup copy a guard branches
+    straight to -- separates it from the closing merge both arms
+    flow into (work after the wrapper, a capture arm's cleanup
+    merge), whose cleanup-chain label alone invented a continue.
+    A later jump line elsewhere is not evidence: a conditional
+    ``finally`` copy's arm stub jumps back after its arm work,
+    its inferred jump line carried from the other arm's work.
+    The closing merge's jump line is inferred the same way,
+    later than its guards, with a work predecessor. A ``pass``
+    arm there is the same stub and reads as that continue.
+    """
+    graph = ctx.graph
+    copy_entries = ctx.copy_entries \
+        if ctx.copy_entries is not None else _copy_entries(graph)
+    return copy or (source in copy_entries
+                    and source in graph.later_line_jump_stub_blocks
+                    and not (len(graph.blocks[source].predecessors) > 1
+                             and _work_predecessor(graph, source))) \
+        or (stub and source in graph.threaded_tail_blocks)
+
+
 def _is_continue(ctx: _LoopContext, edge: BlockEdge,
                  closing: Optional[BlockEdge]) -> bool:
     """Whether a back-edge is an explicit continue rather than body-end flow.
@@ -670,6 +826,7 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     copy = _guarded_cleanup_copy(graph, source, ctx.copy_entries)
     cleanup_chain = source in ctx.copy_blocks
     stub = source in graph.jump_stub_blocks \
+        or source in graph.pop_stub_blocks \
         or len(graph.blocks[source].offsets) <= 2
     # Work before an explicit continue: the jumping block carries the
     # arm work, and only the explicit-jump line signal separates it
@@ -689,8 +846,21 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     # suppressed-exception path, and the work on the guard's other
     # branch (an else arm) is not work a continue skips.
     reaching = _normally_reaching(ctx, source)
+    # Reaching-arm alternatives are withheld for a plain closing
+    # jump (body-end flow), but not for an explicit closing stub:
+    # a second arm's ``continue`` with no work after the wrapper
+    # is the closing edge, and a literal pattern's failure paths
+    # split around the wildcard entry, so no dominating guard has
+    # a dominating arm; the reaching arm plus first-arm witness
+    # is the guard evidence, the explicit stub the separator.
+    explicit_stub = work_arm or copy \
+        or source in graph.later_line_jump_stub_blocks \
+        or (stub and source in graph.threaded_tail_blocks)
     alternatives = [alternative for alternative in
-                    _guard_alternatives(graph, source, body, ctx.dominators)
+                    _guard_alternatives(
+                        graph, source, body, ctx.dominators,
+                        reaching if edge is not closing or explicit_stub
+                        else set())
                     if alternative[1] in reaching]
     # An inner ``else`` arm jumping straight back while the inner
     # break reaches remaining work is a continue however the arm
@@ -702,23 +872,28 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     if not work_arm and not copy and alternatives and any(
             arm == source
             and source not in graph.jump_stub_blocks
-            and _reaches_remaining_work(ctx, other, arm, False, source)
+            and _reaches_remaining_work(ctx, (guard, arm, other), False, source)
             and guard != header
             and _else_clause_arm(ctx, guard, arm, other)
             for guard, arm, other in alternatives):
         work_arm = True
-    if not (copy or cleanup_chain or stub or work_arm) or (
-            (source in graph.pop_stub_blocks
-             or source in graph.cleanup_blocks) and not copy):
-        return False  # not a continue stub, or an inner loop's
-        # break/fallthrough stub jumping to this header; a continue does
-        # not pop the iterator it resumes
-    if not alternatives or (not (copy or stub or work_arm) and any(
-            arm == source for _guard, arm, _other in alternatives)):
-        return False  # no guard witness, or a branch-end arm block
-        # carrying body code (a conditional finally arm merging back
-        # to the header), not an inline cleanup chain at the end of
-        # the arm
+    stub_like = copy or cleanup_chain or stub or work_arm
+    branch_end_arm = not (copy or stub or work_arm) and any(
+        arm == source for _guard, arm, _other in alternatives)
+    cleanup_stub = source in graph.cleanup_blocks and not copy
+    if not stub_like or cleanup_stub \
+            or _ternary_arm_stub(graph, source, alternatives) \
+            or not alternatives or branch_end_arm:
+        return False  # not a continue stub, an inner loop's END_FOR
+        # fallthrough stub jumping to this header, a ternary guard
+        # arm's body-end stub, no guard witness, or a branch-end
+        # arm block carrying body code (a conditional finally arm
+        # merging back to the header), not an inline cleanup chain
+        # at the end of the arm. A pop stub alone does not
+        # disqualify: a match case arm pops the copied subject
+        # before its continue, and a child loop's iterator-pop
+        # break stub is already excluded by the caller as
+        # child-owned flow, however it is spelled.
     # An explicit stub -- jump on a later line than its guard, work
     # before the jump, or a cleanup copy -- may witness on exit-only
     # reach (only an exit guard after it); a plain stub beside an
@@ -731,17 +906,93 @@ def _is_continue(ctx: _LoopContext, edge: BlockEdge,
     # loop header guarding it: a threaded-tail stub, where the
     # inner fallthrough stub jumps on the loop line. Its remaining
     # work may be only the duplicated condition and exit guard.
-    witness = any(_reaches_remaining_work(ctx, other, arm, explicit, source)
-                  for _guard, arm, other in alternatives)
+    witness = any(_reaches_remaining_work(ctx, alternative, explicit,
+                                         source)
+                  for alternative in alternatives)
+    # A branch arm ending a wrapper jumps back from its
+    # interval end beside the other arm's closing jump: that
+    # is closing flow (a match with no wildcard, whose failure
+    # stub is the closing jump; a break second arm, whose
+    # tail is the other arm's exit reach). Sibling work is no
+    # witness; downstream work, or a strongly explicit stub,
+    # keeps a genuine continue. A later line alone is not
+    # strong: the closing merge's inferred line is later.
+    copy_entries = ctx.copy_entries \
+        if ctx.copy_entries is not None else _copy_entries(graph)
+    entry_ok, entry_guarded = _entry_guarded(graph, copy_entries,
+                                             source, set())
+    # A cleanup-chain stub neither jump nor pop stub is the
+    # SETUP ``POP_BLOCK`` jump on the continue line (3.10).
+    # A cleanup copy carrying the finally body jumps back
+    # past the interval end; the closing work block after a
+    # wrapper is separated by its in-body witness work.
+    copy_strong = copy and not _work_predecessor(graph, source) and (
+        stub or source in copy_entries or any(
+            _reaches_remaining_work(ctx, alt, False, source)
+            for alt in alternatives))
+    strong_explicit = work_arm \
+        or (source in graph.later_line_jump_stub_blocks
+            and not (len(graph.blocks[source].predecessors) > 1
+                     and _work_predecessor(graph, source))) \
+        or (stub and source in graph.threaded_tail_blocks) \
+        or (entry_ok and entry_guarded) \
+        or copy_strong \
+        or (copy and source in graph.later_line_jump_stub_blocks) \
+        or (edge is not closing and cleanup_chain
+            and source not in graph.jump_stub_blocks
+            and source not in graph.pop_stub_blocks)
+    if (source in copy_entries or copy) and (edge is not closing
+            or len(graph.blocks[source].predecessors) > 1
+            or not strong_explicit):
+        sibling_entries = {other for _guard, _arm, other in alternatives}
+        downstream = any(_reaches_remaining_work(
+            ctx, alt, explicit, source, downstream=sibling_entries)
+            for alt in alternatives)
+        # Downstream work does not rescue a fallthrough arm:
+        # its work flows into that work through the merge.
+        if downstream and not strong_explicit \
+                and _work_predecessor(graph, source):
+            downstream = False
+        if not downstream:
+            # An inner loop's ``else`` arm jumping over work
+            # after that loop: the witness is reached from the
+            # inner body through its break landing, a path that
+            # also loops back to the arm, so the path restriction
+            # above blocks it. The else-clause arm dominating
+            # the stub names it instead.
+            downstream = any(
+                arm in ctx.dominators.get(source, ())
+                and _else_clause_arm(ctx, _guard, arm, other)
+                and any(identity != other
+                        and graph.blocks[identity].start_offset
+                        > graph.blocks[source].start_offset
+                        and _is_work_block(ctx, identity, other, arm)
+                        and _reaches_header_flow(ctx, identity)
+                        and _normally_reaches(ctx, other, identity)
+                        for identity in body)
+                for _guard, arm, other in alternatives)
+        if not downstream and not strong_explicit:
+            return False
+    # A guarded ``continue`` ending a wrapper with no sibling
+    # witness (``if x: continue``, no ``else``) is named by
+    # its explicit stub at the interval end, entered from its
+    # guard alone; work/``pass`` merge into the closing stub,
+    # except ``pass`` on 3.13+, threaded back as a continue.
+    if not witness and strong_explicit and source in copy_entries \
+            and len(graph.blocks[source].predecessors) == 1 \
+            and any(arm in ctx.dominators.get(source, ())
+                    for _guard, arm, _other in alternatives):
+        witness = True
     exit_only = not witness and not explicit and any(
-        _reaches_remaining_work(ctx, other, arm, True, source)
-        for _guard, arm, other in alternatives)
+        _reaches_remaining_work(ctx, alternative, True, source)
+        for alternative in alternatives)
     if work_arm or witness or edge is closing or exit_only:
         # An exit-only plain stub is the body-end stub beside an
         # exiting guard chain: witness is false, so this is False.
         return _work_arm_continue(ctx, source, alternatives, witness) \
             if work_arm else witness and (
-                copy or cleanup_chain or edge is not closing)
+                edge is not closing
+                or _closing_continue(ctx, source, stub, copy))
     _guard, _arm, other = alternatives[0]
     both_jump_back = other in graph.jump_stub_blocks \
         and graph.blocks[other].successors == (header,)

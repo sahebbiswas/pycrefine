@@ -145,25 +145,26 @@ body code up to the break merge -- the inner loop a child, the raise an
 exit, the post-loop tail outside -- where a following loop a break guard
 threads straight to sits after the closing jump and fallthrough seed the
 arm entry precedes. Handler discovery repeats as the body expands, so a
-terminal or break arm holding a ``try`` claims its handler once the arm is
-body code, with the handler's break copy merged into the tail pruned back
-out as the merge. What remains indistinguishable: a bare ``continue`` as the body's
-last statement (body-end flow on every layout), a guarded one as the last
-statement (body-end in a ``for`` loop and on non-rotated layouts, a continue
-on rotated layouts), a ``continue`` on its guard's line with only an exit
-guard after it, a ``continue`` whose other arm breaks, leaving the remaining
-work unreachable, a guard whose arm is the last statement (``if x: g()`` is
-the same CFG as ``if not x: continue; g()`` on some layouts), work and
-``continue`` on one line (``if x: g(); continue``, whose jump sits on the
-work's line like a branch-end arm's), and a conditional branch out of the body
-to the loop's merge, reported as ``break`` whether the source spelled
-``break`` or a guard the compiler lowered to the same edge. Where the
-compiler threads ``break`` straight to the following tail, that exit can still
-read as ``return`` on some layouts (#534) -- the loop-``else`` terminal
-variants, one-line break, semicolon tail and work before the break included,
-are distinguished by the CFG's pop-stub line signal, but a ``while`` break, a
-break with no ``else`` and a break threaded through cleanup have no such
-marker; a ``while True`` break threaded to an implicit or bare tail likewise
+terminal or break arm holding a ``try`` claims its handler once the arm is body code, with the
+handler's break copy merged into the tail pruned back out as the merge. What remains
+indistinguishable: a bare ``continue`` as the body's last statement (body-end flow on every
+layout), a guarded one as the last statement (body-end in a ``for`` loop and on non-rotated
+layouts, a continue on rotated layouts), a ``continue`` on its guard's line with only an exit
+guard after it, a ``continue`` whose other arm breaks, leaving the remaining work unreachable, a
+guard whose arm is the last statement (``if x: g()`` is the same CFG as ``if not x: continue;
+g()`` on some layouts), work and ``continue`` on one line (``if x: g(); continue``, whose jump
+sits on the work's line like a branch-end arm's), a ``pass`` arm in an ``except`` wrapper with no
+work after the branch on 3.13+ -- ``if``/``else``, no-``else``, or a second match arm after a
+capture pattern (threaded back exactly as a ``continue`` stub; 3.11/3.12 merge), a one-line
+arm ``continue`` over work inside the wrapper on 3.11+ (the same CFG and lines as a one-line work
+arm beside a two-statement sibling, so it reads as closing flow), and a conditional branch out of
+the body to the loop's merge, reported as ``break`` whether the source spelled ``break`` or a
+guard the compiler lowered to the same edge. Where the compiler threads ``break`` straight to the
+following tail, that exit can still read as ``return`` on some layouts (#534) -- the loop-``else``
+terminal variants, one-line break, semicolon tail and work before the break included, are
+distinguished by the CFG's pop-stub line signal, but a ``while`` break, a break with no ``else``
+and a break threaded through cleanup have no such marker; a ``while True`` break threaded to an
+implicit or bare tail likewise
 reads as ``return`` on some layouts, the tail carrying no work to name it. A
 ``while True`` guard whose ``else`` arm returns with no work after it reads
 as fallthrough on the SETUP layout, the arm sitting where a condition's
@@ -237,24 +238,23 @@ one expected signature per shape in CI. Identity assertions activate per layer
 as each region type lands; this layer asserts loops.
 """
 from collections import Counter
-from dataclasses import dataclass
-from typing import (AbstractSet, Dict, Iterator, List, Optional,
-                    Sequence, Set, Tuple)
+from dataclasses import dataclass, replace
+from typing import (AbstractSet, Dict, Iterator, List, Optional, Sequence,
+                    Set, Tuple)
 
-from .cfg import (BlockEdge, ControlFlowGraph, _can_reach_header,
-                  _dominators, _reraise_only)
+from .cfg import (BlockEdge, ControlFlowGraph, _can_reach_header, _dominators,
+                  _reraise_only)
 from .evidence import EdgeKind, ExitKind
-from .loop_arm import (_break_arm_entry, _break_arm_region,
-                       _handler_break_copy, _sequential_break_copy,
-                       _terminal_region, _terminal_skip)
+from .loop_arm import (_break_arm_entry, _break_arm_region, _handler_break_copy,
+                       _sequential_break_copy, _terminal_region, _terminal_skip)
 from .loop_child import (_HeaderEdges, _child_exit_blocks,
                          _share_inner_continue_edges)
 from .loop_continue import _LoopContext, _copy_entries
-from .loop_exits import (LoopExit, _claimed_handler_entries,
-                         _classify_exits, _fallthrough_targets, _has_orelse)
-from .loop_shape import (_DagContext, _LoopShape, _branch_targets,
-                         _condition_dag, _condition_shape, _duplicated_dag,
-                         _duplicated_shape,
+from .loop_exits import (LoopExit, _claimed_handler_entries, _classify_exits,
+                         _fallthrough_targets, _has_orelse)
+from .loop_dag import _DagContext, _branch_targets, _duplicated_equivalents
+from .loop_shape import (_LoopShape, _condition_dag, _condition_shape,
+                         _duplicated_dag, _duplicated_shape,
                          _guard_header_fold, _natural_core, _reachable_from)
 
 __all__ = ["LoopExit", "LoopRegion", "RegionTree", "recover_loop_regions",
@@ -300,8 +300,8 @@ class RegionTree:
         return self.loops[identity]
 
 
-def _outgoing_from(graph: ControlFlowGraph,
-                   sources: AbstractSet[int]) -> Iterator[BlockEdge]:
+def _outgoing_from(graph: ControlFlowGraph, sources: AbstractSet[int]
+                   ) -> Iterator[BlockEdge]:
     """Outgoing edges of ``sources`` in block order, via the index."""
     for identity in sorted(sources):
         yield from graph.outgoing_edges(identity)
@@ -324,9 +324,8 @@ def _handler_blocks(graph: ControlFlowGraph, header: int, body: Set[int],
     handler_blocks: Set[int] = set()
     for entry in _claimed_handler_entries(graph, header, body, shape,
                                           dominators):
-        handler_blocks.update(
-            block.identity for block in graph.blocks
-            if entry in dominators.get(block.identity, ()))
+        handler_blocks.update(block.identity for block in graph.blocks
+                              if entry in dominators.get(block.identity, ()))
     return handler_blocks
 
 
@@ -342,8 +341,9 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
     """
     graph, header, body, shape = ctx.graph, ctx.header, ctx.body, ctx.shape
     dominators = ctx.dominators
-    seeds = {shape.fallthrough_block} if shape is not None \
-        else _fallthrough_targets(graph, header, body, dominators)
+    seeds = ({shape.fallthrough_block} | set(shape.fallthrough_equivalents)
+             if shape is not None
+             else _fallthrough_targets(graph, header, body, dominators))
     barriers = dominators.get(header, set()) - {header}
     interval_ends = set()
     for interval in graph.intervals:
@@ -423,8 +423,7 @@ def _merge_seeds(ctx: _LoopContext, handler_blocks: Set[int]) -> Set[int]:
 
 
 def _natural_body(graph: ControlFlowGraph, header: int,
-                  back_sources: Sequence[int],
-                  dominators: Dict[int, Set[int]],
+                  back_sources: Sequence[int], dominators: Dict[int, Set[int]],
                   shape: Optional[_LoopShape] = None) -> Set[int]:
     """The loop body: natural loop, handler code and guarded arms.
 
@@ -525,10 +524,9 @@ def _natural_body(graph: ControlFlowGraph, header: int,
             return body
 
 
-def _merge_rotated_headers(graph: ControlFlowGraph,
-                           by_header: Dict[int, List[BlockEdge]],
-                           dominators: Dict[int, Set[int]]
-                           ) -> Dict[int, _LoopShape]:
+def _merge_rotated_headers(
+        graph: ControlFlowGraph, by_header: Dict[int, List[BlockEdge]],
+        dominators: Dict[int, Set[int]]) -> Dict[int, _LoopShape]:
     """Fold a rotated ``while``'s two headers into one loop, in place.
 
     On rotated layouts the condition is duplicated at the body end and the
@@ -581,14 +579,18 @@ def _merge_rotated_headers(graph: ControlFlowGraph,
                 if dag is None:
                     continue
                 blocks, fallthrough = dag
+                equivalents = _duplicated_equivalents(
+                    ctx, body_entry, fallthrough, by_header[body_entry])
                 duplicated = _duplicated_dag(
-                    ctx, body_entry, fallthrough, by_header[body_entry], True)
+                    replace(ctx, equivalents=equivalents), body_entry,
+                    fallthrough, by_header[body_entry], True)
                 if duplicated is None:
                     continue
                 dup_blocks, dup_stubs, _used = duplicated
-                shape = _LoopShape(tuple(sorted(blocks)), body_entry,
-                                   fallthrough, tuple(sorted(dup_blocks)),
-                                   tuple(sorted(dup_stubs)))
+                shape = _LoopShape(
+                    tuple(sorted(blocks)), body_entry, fallthrough,
+                    tuple(sorted(dup_blocks)), tuple(sorted(dup_stubs)),
+                    tuple(sorted(equivalents)))
                 candidates.append((graph.blocks[header].start_offset,
                                    header, body_entry, shape))
         if not candidates:
@@ -599,9 +601,10 @@ def _merge_rotated_headers(graph: ControlFlowGraph,
         shapes.pop(body_entry, None)
 
 
-def _loop_headers_and_shapes(
-        graph: ControlFlowGraph, dominators: Dict[int, Set[int]]
-) -> Tuple[List[int], Dict[int, List[BlockEdge]], Dict[int, _LoopShape]]:
+def _loop_headers_and_shapes(graph: ControlFlowGraph,
+                             dominators: Dict[int, Set[int]]
+                             ) -> Tuple[List[int], Dict[int, List[BlockEdge]],
+                                        Dict[int, _LoopShape]]:
     """Loop headers, back-edges and shapes, from the CFG alone.
 
     Reachable back-edges grouped by header, rotated/guard headers
@@ -649,17 +652,22 @@ def _loop_headers_and_shapes(
                 [edge.source_block
                  for edge in by_target.get(shape.body_entry, [])
                  if edge.source_block is not None])
+            dup_ctx = _DagContext(graph, dominators, set(by_header),
+                                  core | entry_core)
+            equivalents = set(shape.fallthrough_equivalents) | \
+                _duplicated_equivalents(
+                    dup_ctx, shape.body_entry, shape.fallthrough_block,
+                    by_target.get(shape.body_entry, []))
             duplicated = _duplicated_dag(
-                _DagContext(graph, dominators, set(by_header),
-                            core | entry_core),
-                shape.body_entry, shape.fallthrough_block,
+                replace(dup_ctx, equivalents=equivalents), shape.body_entry,
+                shape.fallthrough_block,
                 by_target.get(shape.body_entry, []), False)
             if duplicated is not None:
                 dup_blocks, dup_stubs, used = duplicated
-                shape = _LoopShape(shape.condition_blocks, shape.body_entry,
-                                   shape.fallthrough_block,
-                                   tuple(sorted(dup_blocks)),
-                                   tuple(sorted(dup_stubs)))
+                shape = _LoopShape(
+                    shape.condition_blocks, shape.body_entry,
+                    shape.fallthrough_block, tuple(sorted(dup_blocks)),
+                    tuple(sorted(dup_stubs)), tuple(sorted(equivalents)))
                 by_header[header].extend(
                     edge for edge in used if edge not in by_header[header])
             shapes[header] = shape
@@ -750,8 +758,8 @@ def _validate_links(tree: RegionTree, loop: LoopRegion) -> List[str]:
     return problems
 
 
-def _shared_condition_target(graph: ControlFlowGraph, target: int,
-                             header: int) -> bool:
+def _shared_condition_target(graph: ControlFlowGraph, target: int, header: int
+                             ) -> bool:
     """Whether ``target`` is a condition DAG block leading to ``header``.
 
     An inner continue jumps to the first block of a compound
@@ -783,10 +791,8 @@ def _shared_condition_target(graph: ControlFlowGraph, target: int,
     return False
 
 
-def _validate_loop(graph: ControlFlowGraph, tree: RegionTree,
-                   loop: LoopRegion,
-                   shape_back_edges: Dict[int, List[BlockEdge]]
-                   ) -> List[str]:
+def _validate_loop(graph: ControlFlowGraph, tree: RegionTree, loop: LoopRegion,
+                   shape_back_edges: Dict[int, List[BlockEdge]]) -> List[str]:
     problems: List[str] = []
     body = set(loop.body_blocks)
     if not 0 <= loop.header_block < len(graph.blocks):
@@ -880,8 +886,8 @@ def _validate_exits(graph: ControlFlowGraph, loop: LoopRegion,
     return problems
 
 
-def _validate_children(tree: RegionTree, loop: LoopRegion,
-                       body: Set[int]) -> List[str]:
+def _validate_children(tree: RegionTree, loop: LoopRegion, body: Set[int]
+                       ) -> List[str]:
     problems: List[str] = []
     for child in loop.children:
         if child == loop.identity:
@@ -897,9 +903,8 @@ def _validate_children(tree: RegionTree, loop: LoopRegion,
     return problems
 
 
-def _validate_shape_coverage(
-        graph: ControlFlowGraph, tree: RegionTree
-) -> Tuple[List[str], Dict[int, List[BlockEdge]]]:
+def _validate_shape_coverage(graph: ControlFlowGraph, tree: RegionTree
+                             ) -> Tuple[List[str], Dict[int, List[BlockEdge]]]:
     """Header-coverage problems and the shape's back-edges by header."""
     headers, shape_back_edges, _shapes = _loop_headers_and_shapes(
         graph, _dominators(graph))
@@ -924,39 +929,34 @@ def _validate_containment(tree: RegionTree) -> List[str]:
     for loop, body in zip(tree.loops, bodies):
         frozen = frozenset(body)
         if frozen in by_body:
-            problems.append(
-                f"loops {by_body[frozen]} and {loop.identity}: "
-                "bodies are identical")
+            problems.append(f"loops {by_body[frozen]} and {loop.identity}: "
+                            "bodies are identical")
         else:
             by_body[frozen] = loop.identity
         containers = [(other, other_body)
                       for other, other_body in zip(tree.loops, bodies)
-                      if other is not loop
-                      and len(other_body) > len(body)
+                      if other is not loop and len(other_body) > len(body)
                       and loop.header_block in other_body
                       and body <= other_body]
-        expected = min(containers,
-                       key=lambda item: (len(item[1]),
-                                         item[0].identity))[0].identity \
-            if containers else None
+        expected = min(containers, key=lambda item: (len(item[1]),
+                                                     item[0].identity)
+                       )[0].identity if containers else None
         if loop.parent != expected:
-            problems.append(
-                f"loop {loop.identity}: parent does not match "
-                "innermost containing loop")
+            problems.append(f"loop {loop.identity}: parent does not match "
+                            "innermost containing loop")
     for index, (first, first_body) in enumerate(zip(tree.loops, bodies)):
         for second, second_body in zip(tree.loops[index + 1:],
                                        bodies[index + 1:]):
             if first_body & second_body and not (
                     first_body <= second_body
                     or second_body <= first_body):
-                problems.append(
-                    f"loops {first.identity} and {second.identity}: "
-                    "bodies cross")
+                problems.append(f"loops {first.identity} and "
+                                f"{second.identity}: bodies cross")
     return problems
 
 
-def validate_loop_regions(graph: ControlFlowGraph,
-                          tree: RegionTree) -> Tuple[str, ...]:
+def validate_loop_regions(graph: ControlFlowGraph, tree: RegionTree
+                          ) -> Tuple[str, ...]:
     """Invariant violations in a recovered tree, empty when it is sound.
 
     Checks the #459 invariants this layer owns: headers and closing

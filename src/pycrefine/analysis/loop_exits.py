@@ -14,6 +14,7 @@ from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 from .cfg import BlockEdge, ControlFlowGraph, _dominators
 from .evidence import EdgeKind, ExitKind
 from .loop_continue import _LoopContext, _cleanup_copy_blocks, _is_continue
+from .loop_dag import (_DagContext, _fallthrough_equivalents, _join_block)
 from .loop_shape import (_LoopShape, _dead_break_stub, _inside_body_span,
                          _reachable_from)
 
@@ -215,6 +216,40 @@ def _fallthrough_targets(graph: ControlFlowGraph, header: int,
     return targets
 
 
+def _condition_join_exit(graph: ControlFlowGraph, target: int,
+                         break_reachable: Set[int]) -> bool:
+    """A condition arm's join stub into the merge the break reaches."""
+    return target in graph.jump_stub_blocks \
+        and _join_block(graph, target) \
+        and graph.blocks[target].successors[0] in break_reachable
+
+
+def _cleanup_stub_terminals(graph: ControlFlowGraph, start: int) -> Set[int]:
+    """Where an END_FOR cleanup stub's own flow lands.
+
+    Through any handler pop stub; the wrapper re-raise is not
+    where the stub's own flow lands.
+    """
+    terminal: Set[int] = set()
+    work = [start]
+    seen: Set[int] = set()
+    while work:
+        identity = work.pop()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        for edge in graph.outgoing_edges(identity):
+            if edge.target_block is None or edge.kind in (
+                    EdgeKind.EXCEPTION, EdgeKind.CLEANUP):
+                continue
+            successor = edge.target_block
+            if successor in graph.cleanup_blocks \
+                    or successor in graph.pop_stub_blocks:
+                work.append(successor)
+            else:
+                terminal.add(successor)
+    return terminal
+
 
 def _has_orelse(graph: ControlFlowGraph, header: int,
                 exits: Sequence[LoopExit],
@@ -243,33 +278,15 @@ def _has_orelse(graph: ControlFlowGraph, header: int,
                 or exit_.target_block in break_reachable \
                 or exit_.target_block in barriers:
             continue  # the outer header itself, not an else clause
+        if _condition_join_exit(graph, exit_.target_block,
+                                break_reachable):
+            continue  # not an else clause
         target = graph.blocks[exit_.target_block]
-        if exit_.target_block in graph.cleanup_blocks:
-            # The END_FOR stub, possibly through a handler pop stub, to the
-            # merge or back to an outer header: an inner loop with no else
-            # of its own, not an else clause.
-            terminal: Set[int] = set()
-            work = [exit_.target_block]
-            seen: Set[int] = set()
-            while work:
-                identity = work.pop()
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                for edge in graph.outgoing_edges(identity):
-                    if edge.target_block is None \
-                            or edge.kind in (EdgeKind.EXCEPTION,
-                                             EdgeKind.CLEANUP):
-                        continue  # the wrapper re-raise is not where the
-                        # stub's own flow lands
-                    successor = edge.target_block
-                    if successor in graph.cleanup_blocks \
-                            or successor in graph.pop_stub_blocks:
-                        work.append(successor)
-                    else:
-                        terminal.add(successor)
-            if terminal <= break_reachable | barriers | {header}:
-                continue
+        if exit_.target_block in graph.cleanup_blocks and \
+                _cleanup_stub_terminals(graph, exit_.target_block) \
+                <= break_reachable | barriers | {header}:
+            continue  # the END_FOR stub to the merge or back to an
+            # outer header: an inner loop with no else of its own
         if len(target.offsets) <= 3 and set(target.successors) \
                 and set(target.successors) <= barriers | {header}:
             continue  # a bare jump stub back to an outer header (an inner
@@ -277,7 +294,6 @@ def _has_orelse(graph: ControlFlowGraph, header: int,
             # same shape and reads as no else)
         return True
     return False
-
 
 
 def _fallthrough_source(ctx: _LoopContext, edge: BlockEdge) -> bool:
@@ -369,24 +385,16 @@ def _classify_exits(ctx: _LoopContext, back_edges: Sequence[BlockEdge],
             exits.append(LoopExit(ExitKind.CONTINUE, edge.source_block, header, edge))
 
     # A compound/duplicated condition exits through several stubs to
-    # the same outer header; the shape names one, the header targets
-    # name the rest.
+    # the same merge (an outer header, or a tail one arm names
+    # directly and another through a stub); the shape names one,
+    # its equivalents name the rest.
     fallthrough_targets = _fallthrough_targets(graph, header, body,
                                                dominators)
     if shape is not None:
-        fallthrough_targets.add(shape.fallthrough_block)
-        stub = shape.fallthrough_block
-        if stub in graph.jump_stub_blocks \
-                and stub not in graph.later_line_jump_stub_blocks:
-            successors = graph.blocks[stub].successors
-            if len(successors) == 1 and successors[0] in \
-                    dominators.get(header, set()) - {header}:
-                fallthrough_targets.update(
-                    block.identity for block in graph.blocks
-                    if block.identity in graph.jump_stub_blocks
-                    and block.identity not in
-                    graph.later_line_jump_stub_blocks
-                    and block.successors == successors)
+        fallthrough_targets.update(shape.fallthrough_equivalents)
+        fallthrough_targets.update(_fallthrough_equivalents(
+            _DagContext(graph, dominators, frozenset(), body),
+            shape.body_entry, shape.fallthrough_block))
     for identity in sorted(body):
         for edge in graph.outgoing_edges(identity):
             if edge in back_edges:

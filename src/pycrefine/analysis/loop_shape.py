@@ -7,11 +7,15 @@ entry. Recognising both DAGs is what folds the two headers into one loop
 without folding a genuine inner loop away. See ``regions.py`` for the
 recovery contract and its known limits.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind
+from .loop_dag import (_DagContext, _branch_targets,
+                       _duplicated_equivalents,
+                       _fallthrough_equivalents, _header_ancestors,
+                       _join_block, _join_to)
 
 
 def _reachable_from(graph: ControlFlowGraph, header: int,
@@ -45,6 +49,9 @@ class _LoopShape:
     through ``duplicated_stubs``) are the closing flow, not continues. A
     rotated loop with no continue to the condition block recovers with the
     body entry as header and no condition blocks of its own.
+    ``fallthrough_equivalents`` names every block that is the same
+    fallthrough merge: join stubs to it, and the tail copies a
+    duplicated ternary condition's arms each thread to.
     """
 
     condition_blocks: Tuple[int, ...]
@@ -52,14 +59,7 @@ class _LoopShape:
     fallthrough_block: int
     duplicated_blocks: Tuple[int, ...] = ()
     duplicated_stubs: Tuple[int, ...] = ()
-
-
-def _branch_targets(graph: ControlFlowGraph, identity: int) -> List[int]:
-    """The two targets of a conditional branch and its companion edge."""
-    return [edge.target_block for edge in graph.outgoing_edges(identity)
-            if edge.polarity is not None
-            and edge.target_block is not None
-            and edge.kind in (EdgeKind.NORMAL, EdgeKind.CONDITIONAL)]
+    fallthrough_equivalents: Tuple[int, ...] = ()
 
 
 def _natural_core(graph: ControlFlowGraph, header: int,
@@ -165,43 +165,6 @@ def _inside_body_span(graph: ControlFlowGraph, start: int, target: int,
                for identity in reachable)
 
 
-@dataclass(frozen=True)
-class _DagContext:
-    """Graph, dominators, loop headers and natural core for DAG searches."""
-
-    graph: ControlFlowGraph
-    dominators: Dict[int, Set[int]]
-    headers: AbstractSet[int]
-    core: Set[int]
-
-
-def _fallthrough_equivalents(ctx: _DagContext, body_entry: int,
-                             fallthrough: int) -> Set[int]:
-    """Stubs to the same outer header as ``fallthrough``, plus itself.
-
-    An inner loop exiting to its outer header gets a separate jump
-    stub per condition copy (initial, duplicated, compound chain),
-    each on the condition's line; they are one merge. A break or
-    continue stub to that header jumps on its own later line and is
-    not part of the merge.
-    """
-    graph = ctx.graph
-    if fallthrough not in graph.jump_stub_blocks \
-            or fallthrough in graph.later_line_jump_stub_blocks \
-            or fallthrough in graph.threaded_tail_blocks:
-        return {fallthrough}
-    successors = graph.blocks[fallthrough].successors
-    if len(successors) != 1 \
-            or successors[0] not in ctx.dominators.get(body_entry, ()) \
-            or successors[0] == body_entry:
-        return {fallthrough}
-    return {block.identity for block in graph.blocks
-            if block.identity in graph.jump_stub_blocks
-            and block.identity not in graph.later_line_jump_stub_blocks
-            and block.identity not in graph.threaded_tail_blocks
-            and block.successors == successors} | {fallthrough}
-
-
 def _dag_reaches_both(graph: ControlFlowGraph, blocks: AbstractSet[int],
                       exits: Tuple[int, AbstractSet[int]],
                       stubs: AbstractSet[int] = frozenset(),
@@ -248,14 +211,24 @@ def _is_condition_block(ctx: _DagContext, start: int, target: int,
         return True
     successors = graph.blocks[target].successors
     return len(successors) == 1 \
-        and target not in graph.jump_stub_blocks \
         and target not in graph.pop_stub_blocks \
         and graph.blocks[successors[0]].start_offset \
-        > graph.blocks[target].start_offset
+        > graph.blocks[target].start_offset \
+        and not (target in graph.jump_stub_blocks
+                 and (target in graph.later_line_jump_stub_blocks
+                      or target in graph.threaded_tail_blocks))
+    # A forward jump stub on the condition's line is a condition
+    # join (a ternary arm jumping to the body entry the other arm
+    # falls into); a stub back to the header fails the
+    # forward-offset test, and a break stub jumps on its own later
+    # line. A pop stub is iterator/exception cleanup, never
+    # condition flow.
 
 
 def _preheader_witness(ctx: _DagContext, header: int,
-                       fallthrough: int) -> bool:
+                       fallthrough: int,
+                       equivalents: Optional[AbstractSet[int]] = None
+                       ) -> bool:
     """A condition block outside the core branching to header/fallthrough.
 
     The initial condition's fallthrough stub and the duplicated
@@ -263,13 +236,14 @@ def _preheader_witness(ctx: _DagContext, header: int,
     names the witness.
     """
     graph = ctx.graph
-    equivalents = _fallthrough_equivalents(ctx, header, fallthrough)
-    return any(predecessor not in ctx.core
-               and len(_branch_targets(graph, predecessor)) == 2
-               and header in _branch_targets(graph, predecessor)
+    if equivalents is None:
+        equivalents = _fallthrough_equivalents(ctx, header, fallthrough)
+    return any(len(_branch_targets(graph, predecessor)) == 2
+               and any(_join_to(graph, target, header)
+                       for target in _branch_targets(graph, predecessor))
                and any(target in equivalents
                        for target in _branch_targets(graph, predecessor))
-               for predecessor in graph.blocks[header].predecessors)
+               for predecessor in _header_ancestors(ctx, header))
 
 
 def _outer_stub_fallthrough(ctx: _DagContext, start: int,
@@ -316,14 +290,20 @@ def _fallthrough_is_genuine(ctx: _DagContext, start: int, body_entry: int,
         return _dag_reaches_both(graph, blocks,
                                  (body_entry, {fallthrough}),
                                  start=start)
-    if graph.blocks[fallthrough].start_offset <= body_offset \
-            or any(graph.blocks[block].start_offset >= body_offset
-                   for block in blocks) \
-            or _inside_body_span(graph, body_entry, fallthrough, ctx.core,
-                                 {start}) \
-            or _dead_break_stub(graph, fallthrough, blocks):
+    # The fallthrough may be named by a jump stub before the body
+    # (a ternary arm's constant-false exit) whose tail sits after
+    # it; judge the merge by its equivalents, not the stub alone.
+    equivalents = _fallthrough_equivalents(ctx, body_entry, fallthrough)
+    if any(graph.blocks[block].start_offset >= body_offset
+           for block in blocks) \
+            or not any(candidate not in ctx.core
+                       and graph.blocks[candidate].start_offset > body_offset
+                       and not _inside_body_span(
+                           graph, body_entry, candidate, ctx.core, {start})
+                       and not _dead_break_stub(graph, candidate, blocks)
+                       for candidate in equivalents):
         return False
-    return _dag_reaches_both(graph, blocks, (body_entry, {fallthrough}),
+    return _dag_reaches_both(graph, blocks, (body_entry, equivalents),
                              start=start)
 
 
@@ -428,35 +408,56 @@ def _walk_condition_dag(ctx: _DagContext, start: int, body_entry: int
 def _condition_shape(ctx: _DagContext, header: int) -> Optional[_LoopShape]:
     """The condition shape of a for/while header, or ``None``.
 
-    The body entry is a branch target inside the natural core; the shape
-    with the largest condition DAG wins, so ``while c() and d():`` reads
-    the second condition block as condition, not as the body entry. A
-    ``while True`` guard header has no shape: its outside target is the
-    break/return arm before the remaining body, not a fallthrough after
-    it.
+    The body entry is a branch target inside the natural core, or the
+    block a branch target's forward jump/join chain lands on: a
+    ternary condition's arms both reach the body through intervening
+    unconditional blocks, so the body entry itself is no branch
+    target. The shape with the largest condition DAG wins, so
+    ``while c() and d():`` reads the second condition block as
+    condition, not as the body entry. A ``while True`` guard header
+    has no shape: its outside target is the break/return arm before
+    the remaining body, not a fallthrough after it.
     """
     graph = ctx.graph
-    candidates = {target for identity in ctx.core
-                  if header in ctx.dominators.get(identity, ())
-                  for target in _branch_targets(graph, identity)
-                  if target in ctx.core and target != header
-                  and graph.blocks[target].start_offset
-                  > graph.blocks[header].start_offset
-                  # A jump stub straight back to the header is a
-                  # while-True guard's continue arm (or its closing
-                  # stub beside a terminal arm), not a condition's
-                  # body entry: reading the guard as the condition
-                  # makes the remaining body / terminal arm the
-                  # fallthrough.
-                  and not (target in graph.jump_stub_blocks
-                           and graph.blocks[target].successors == (header,))}
+    candidates = set()
+    for identity in ctx.core:
+        if header not in ctx.dominators.get(identity, ()):
+            continue
+        for target in _branch_targets(graph, identity):
+            # Follow the forward jump/join chain from the branch
+            # target: each block on it, and where it lands, is a
+            # body-entry candidate.
+            seen = set()
+            while target in ctx.core and target != header \
+                    and target not in seen \
+                    and graph.blocks[target].start_offset \
+                    > graph.blocks[header].start_offset:
+                seen.add(target)
+                # A jump stub straight back to the header is a
+                # while-True guard's continue arm (or its closing
+                # stub beside a terminal arm), not a condition's
+                # body entry: reading the guard as the condition
+                # makes the remaining body / terminal arm the
+                # fallthrough.
+                if not (target in graph.jump_stub_blocks
+                        and graph.blocks[target].successors == (header,)):
+                    candidates.add(target)
+                successors = graph.blocks[target].successors
+                if len(successors) != 1 \
+                        or graph.blocks[successors[0]].start_offset \
+                        <= graph.blocks[target].start_offset:
+                    break
+                target = successors[0]
     best: Optional[_LoopShape] = None
     for body_entry in candidates:
         dag = _condition_dag(ctx, header, body_entry)
         if dag is None:
             continue
         blocks, fallthrough = dag
-        shape = _LoopShape(tuple(sorted(blocks)), body_entry, fallthrough)
+        shape = _LoopShape(
+            tuple(sorted(blocks)), body_entry, fallthrough,
+            fallthrough_equivalents=tuple(sorted(
+                _fallthrough_equivalents(ctx, body_entry, fallthrough))))
         if best is None or (len(blocks), -body_entry) > (
                 len(best.condition_blocks), -best.body_entry):
             best = shape
@@ -529,7 +530,8 @@ def _duplicated_candidate(ctx: _DagContext, edge: BlockEdge,
         stub = source
     body_offset = graph.blocks[body_entry].start_offset
     fall_offset = graph.blocks[fallthrough].start_offset
-    equivalents = _fallthrough_equivalents(ctx, body_entry, fallthrough)
+    equivalents = ctx.equivalents if ctx.equivalents is not None \
+        else _fallthrough_equivalents(ctx, body_entry, fallthrough)
     targets = _branch_targets(graph, candidate)
     if len(targets) != 2 or not all(
             target == body_entry or target in equivalents
@@ -539,7 +541,14 @@ def _duplicated_candidate(ctx: _DagContext, edge: BlockEdge,
                 and body_offset < graph.blocks[target].start_offset
                 and (graph.blocks[target].start_offset < fall_offset
                      or len(equivalents) > 1)
-                and len(_branch_targets(graph, target)) == 2)
+                and (len(_branch_targets(graph, target)) == 2
+                     # A join block into the next duplicated block
+                     # (a ternary arm joining the ``or`` operand).
+                     or (_join_block(graph, target)
+                         and graph.blocks[
+                             graph.blocks[target].successors[0]
+                         ].start_offset
+                         > graph.blocks[target].start_offset)))
             for target in targets):
         return None
     return candidate, stub
@@ -570,6 +579,32 @@ def _inner_continue_back_edge(ctx: _DagContext, edge: BlockEdge,
                for header in ctx.headers)
 
 
+def _duplicated_join_stubs(ctx: _DagContext, blocks: Set[int],
+                           stubs: Set[int], equivalents: Set[int],
+                           body_entry: int) -> Set[int]:
+    """Join blocks a duplicated block branches through.
+
+    A ternary arm joins the next duplicated block, the body entry
+    or the fallthrough through an unconditional block; that block
+    is a duplicated stub, not body work.
+    """
+    graph = ctx.graph
+    found = set(stubs)
+    changed = True
+    while changed:
+        changed = False
+        for identity in blocks:
+            for target in _branch_targets(graph, identity):
+                if target not in blocks | found | equivalents \
+                        and target != body_entry \
+                        and _join_block(graph, target) \
+                        and graph.blocks[target].successors[0] \
+                        in blocks | found | equivalents | {body_entry}:
+                    found.add(target)
+                    changed = True
+    return found
+
+
 def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
                     back_edges: Sequence[BlockEdge], require_all: bool
                     ) -> Optional[Tuple[Set[int], Set[int],
@@ -590,13 +625,16 @@ def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
     graph = ctx.graph
     body_offset = graph.blocks[body_entry].start_offset
     fall_offset = graph.blocks[fallthrough].start_offset
-    equivalents = _fallthrough_equivalents(ctx, body_entry, fallthrough)
+    equivalents = set(ctx.equivalents) if ctx.equivalents is not None \
+        else _fallthrough_equivalents(ctx, body_entry, fallthrough)
     blocks: Set[int] = set()
     stubs: Set[int] = set()
     used: List[BlockEdge] = []
     allowed = 0
     for edge in back_edges:
-        found = _duplicated_candidate(ctx, edge, body_entry, fallthrough)
+        found = _duplicated_candidate(
+            replace(ctx, equivalents=equivalents), edge, body_entry,
+            fallthrough)
         if found is None:
             if require_all and not _inner_continue_back_edge(
                     ctx, edge, body_entry):
@@ -638,6 +676,8 @@ def _duplicated_dag(ctx: _DagContext, body_entry: int, fallthrough: int,
         # the fallthrough is duplicated-condition flow, not a break
         # guard in the body branching to the same tail.
         blocks.add(body_entry)
+    stubs |= _duplicated_join_stubs(ctx, blocks, stubs, equivalents,
+                                    body_entry)
     in_span = all(
         block == body_entry
         or (body_offset < graph.blocks[block].start_offset
@@ -681,20 +721,20 @@ def _duplicated_shape(ctx: _DagContext, header: int,
         fallthroughs.update(
             target for target in _branch_targets(graph, candidate)
             if target not in ctx.core and target != header)
-    if len(fallthroughs) != 1:
-        # Distinct stubs to the same outer header are one merge;
-        # the latest is the duplicated condition's own stub.
-        equivalents = set()
-        for candidate in fallthroughs:
-            equivalents |= _fallthrough_equivalents(ctx, header, candidate)
-        if not fallthroughs or not fallthroughs <= equivalents \
-                or len(equivalents) == 1:
-            return None
-        fallthroughs = {max(fallthroughs,
-                            key=lambda block:
-                            graph.blocks[block].start_offset)}
-    fallthrough = fallthroughs.pop()
-    duplicated = _duplicated_dag(ctx, header, fallthrough, back_edges, False)
+    if not fallthroughs:
+        return None
+    # Distinct stubs to the same outer header are one merge, and a
+    # duplicated ternary condition's arms each thread to their own
+    # copy of the tail; every fallthrough target the duplicated
+    # candidates name is that one merge, the latest its canonical
+    # block. The DAG validation and preheader witness below are
+    # what separate that from a guard chain's distinct exits.
+    fallthrough = max(fallthroughs,
+                      key=lambda block: graph.blocks[block].start_offset)
+    equivalents = set(fallthroughs) | _duplicated_equivalents(
+        ctx, header, fallthrough, back_edges)
+    duplicated = _duplicated_dag(replace(ctx, equivalents=equivalents),
+                                 header, fallthrough, back_edges, False)
     blocks, stubs, used = duplicated if duplicated is not None \
         else (set(), set(), [])
     if duplicated is None or any(edge not in used
@@ -715,10 +755,12 @@ def _duplicated_shape(ctx: _DagContext, header: int,
     # break guard, say) whose break arm sits where a duplicated
     # condition's fallthrough would, not a duplicated condition.
     if (header in blocks and header in graph.guard_only_blocks) \
-            or not _preheader_witness(ctx, header, fallthrough):
+            or not _preheader_witness(ctx, header, fallthrough,
+                                      equivalents):
         return None
     return _LoopShape((), header, fallthrough, tuple(sorted(blocks)),
-                      tuple(sorted(stubs)))
+                      tuple(sorted(stubs)),
+                      tuple(sorted(equivalents)))
 
 
 def _continue_witness(graph: ControlFlowGraph, header: int, entry: int,

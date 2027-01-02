@@ -15,9 +15,9 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from .cfg import BlockEdge, ControlFlowGraph
 from .evidence import EdgeKind
-from .loop_shape import (_DagContext, _LoopShape, _branch_targets,
-                         _continue_arm_guard, _explicit_continue_source,
-                         _fallthrough_equivalents, _natural_core)
+from .loop_dag import _DagContext, _branch_targets, _fallthrough_equivalents
+from .loop_shape import (_LoopShape, _continue_arm_guard,
+                         _explicit_continue_source, _natural_core)
 
 
 @dataclass(frozen=True)
